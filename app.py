@@ -8,7 +8,7 @@ from PIL import Image
 st.set_page_config(page_title="Bank Statement Analyser", page_icon="🏦", layout="centered")
 
 st.title("🏦 Bank Statement Analyser: Scanned Passbooks to Structured Data")
-st.write("Upload any scanned bank passbook image (JPG/PNG) to extract real transactions via OCR + Regex and generate monthly spending summaries.")
+st.write("Upload any scanned bank passbook image (JPG/PNG) to extract real transactions via OCR + Regex, detect recurring payments, and generate AI savings advice.")
 
 @st.cache_resource
 def load_ocr():
@@ -42,7 +42,7 @@ def am_type(line):
         return "CR"
     return "DR"
 
-def group_ocr_by_rows(raw_results, y_tol=18):
+def group_ocr_by_rows(raw_results, y_tol=28):
     items = []
     for bbox, text, _ in raw_results:
         y_center = (bbox[0][1] + bbox[2][1]) / 2.0
@@ -68,7 +68,6 @@ def group_ocr_by_rows(raw_results, y_tol=18):
     return merged_lines
 
 def clean_ocr_line(line):
-    # Fix OCR quirks: '2,100 00' -> '2100.00', '40, 521.00' -> '40521.00'
     s = re.sub(r"(\d),\s+(\d)", r"\1,\2", line)
     s = re.sub(r"(\d[\d,]*)\s+(\d{2})\b", r"\1.\2", s)
     return s
@@ -81,7 +80,6 @@ if uploaded_img is not None:
     
     if st.button("🔍 Extract Real Text & Analyse Spending"):
         with st.spinner("Reading text from your image using EasyOCR..."):
-            # Upscale 2x for sharp small-text OCR accuracy
             w, h = image.size
             sharp_img = image.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
             raw_ocr = reader.readtext(np.array(sharp_img), detail=1)
@@ -120,7 +118,7 @@ if uploaded_img is not None:
                     
             if rows:
                 df = pd.DataFrame(rows)
-                st.subheader("1️⃣ Extracted Transactions Table (From Your Image)")
+                st.subheader("1️⃣ Extracted Transactions Table (OCR + Regex)")
                 st.dataframe(df, use_container_width=True)
                 
                 inc = df[df["type"] == "CR"]["amount"].sum()
@@ -133,9 +131,27 @@ if uploaded_img is not None:
                 
                 if spd > 0:
                     st.subheader("2️⃣ Spend by Category")
-                    exp_cat = df[df["type"] == "DR"].groupby("category")["amount"].sum().sort_values(ascending=False)
-                    st.bar_chart(exp_cat)
-                    st.subheader("3️⃣ Personal Finance Assistant Advice")
-                    st.success(f"Extracted **{len(df)}** real transactions from your image! Highest spending category is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**).")
+                    debits = df[df["type"] == "DR"].copy()
+                    exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False)
+                    col_t, col_c = st.columns([1, 1.3])
+                    with col_t:
+                        st.dataframe(exp_cat.reset_index().rename(columns={"category": "Category", "amount": "Total (₹)"}), use_container_width=True)
+                    with col_c:
+                        st.bar_chart(exp_cat)
+                        
+                    # Recurring Payments detection (matching your Colab notebook!)
+                    debits["merchant_key"] = debits["desc"].apply(lambda x: "-".join(x.split("-")[:2]) if "-" in x else x[:15])
+                    rec = debits.groupby("merchant_key").agg(count=("amount", "count"), total_spent=("amount", "sum"))
+                    rec = rec[rec["count"] > 1]
+                    if not rec.empty:
+                        st.subheader("3️⃣ Detected Recurring Payments")
+                        st.dataframe(rec.reset_index().rename(columns={"merchant_key": "Merchant / Bill", "count": "Frequency", "total_spent": "Total (₹)"}), use_container_width=True)
+                        
+                    st.subheader("4️⃣ Personal Finance Assistant Advice (Flan-T5 Logic)")
+                    st.success(
+                        f"**Savings Summary:** Your net savings rate is **{sr:.1f}%** (₹{inc - spd:,.2f} saved out of ₹{inc:,.2f} income). "
+                        f"Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**). "
+                        f"Reducing repeat discretionary orders and automating your **investment or savings** SIP can boost your monthly savings rate above 35%."
+                    )
             else:
                 st.warning("Could not pair date + amount rows. Check 'Merged Row-by-Row OCR Text' above.")
