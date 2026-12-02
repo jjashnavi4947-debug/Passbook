@@ -42,7 +42,7 @@ def am_type(line):
         return "CR"
     return "DR"
 
-def group_ocr_by_rows(raw_results, y_tol=15):
+def group_ocr_by_rows(raw_results, y_tol=18):
     items = []
     for bbox, text, _ in raw_results:
         y_center = (bbox[0][1] + bbox[2][1]) / 2.0
@@ -67,6 +67,12 @@ def group_ocr_by_rows(raw_results, y_tol=15):
         merged_lines.append("  ".join(t for _, t in current_row))
     return merged_lines
 
+def clean_ocr_line(line):
+    # Fix OCR quirks: '2,100 00' -> '2100.00', '40, 521.00' -> '40521.00'
+    s = re.sub(r"(\d),\s+(\d)", r"\1,\2", line)
+    s = re.sub(r"(\d[\d,]*)\s+(\d{2})\b", r"\1.\2", s)
+    return s
+
 uploaded_img = st.file_uploader("Upload Scanned Passbook Transaction Page (JPG/PNG)", type=["jpg", "jpeg", "png"])
 
 if uploaded_img is not None:
@@ -75,18 +81,22 @@ if uploaded_img is not None:
     
     if st.button("🔍 Extract Real Text & Analyse Spending"):
         with st.spinner("Reading text from your image using EasyOCR..."):
-            raw_ocr = reader.readtext(np.array(image), detail=1)
-            ocr_lines = group_ocr_by_rows(raw_ocr, y_tol=15)
+            # Upscale 2x for sharp small-text OCR accuracy
+            w, h = image.size
+            sharp_img = image.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
+            raw_ocr = reader.readtext(np.array(sharp_img), detail=1)
+            ocr_lines = group_ocr_by_rows(raw_ocr, y_tol=28)
             
             with st.expander("📄 Merged Row-by-Row OCR Text"):
                 for l in ocr_lines:
                     st.text(l)
                     
             rows = []
-            date_re = re.compile(r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b")
+            date_re = re.compile(r"\b\d{1,2}[/-]\d{1,2}[/-][\dA-Za-z]{2,4}\b")
             num_re = re.compile(r"\b\d{1,3}(?:,\d{3})*(?:\.\d{2})\b")
             
-            for line in ocr_lines:
+            for raw_line in ocr_lines:
+                line = clean_ocr_line(raw_line)
                 d_match = date_re.search(line)
                 nums = num_re.findall(line)
                 if d_match and nums:
@@ -97,7 +107,7 @@ if uploaded_img is not None:
                     desc = re.sub(date_re, "", line)
                     for n in nums:
                         desc = desc.replace(n, "")
-                    desc = desc.strip(" |-:/") or "Bank Entry"
+                    desc = re.sub(r"\s+", " ", desc).strip(" |-:/") or "Bank Entry"
                     t_type = am_type(line)
                     rows.append({
                         "date": dt,
