@@ -38,7 +38,7 @@ def classify_category(desc, t_type):
         return "shopping"
 
 def am_type(line):
-    if re.search(r"salary|credit|dep|by |\bcr\b", line, re.I):
+    if re.search(r"salary|credit|july|dep|by |\bcr\b", line, re.I):
         return "CR"
     return "DR"
 
@@ -68,11 +68,10 @@ def group_ocr_by_rows(raw_results, y_tol=28):
     return merged_lines
 
 def extract_amounts_clean(line_without_date):
-    # Remove commas inside numbers (e.g., '55,000.00' -> '55000.00', '2,100 00' -> '2100.00')
-    s = re.sub(r"(\d),\s*(\d)", r"\1\2", line_without_date)
+    # Normalize OCR punctuation quirks in numbers (e.g., '55,000.00' or '55.000.00' or '2,100 00')
+    s = re.sub(r"(\d)[,\.]\s*(\d{3})", r"\1\2", line_without_date)
     s = re.sub(r"(\d+)\s+(\d{2})(?!\d)", r"\1.\2", s)
-    # Match full decimal amounts like 450.00, 55000.00, 12340.00
-    matches = re.findall(r"\b\d+\.\d{2}\b", s)
+    matches = re.findall(r"\b\d{3,6}\.\d{2}\b", s)
     return [float(m) for m in matches], s
 
 uploaded_img = st.file_uploader("Upload Scanned Passbook Transaction Page (JPG/PNG)", type=["jpg", "jpeg", "png"])
@@ -93,18 +92,19 @@ if uploaded_img is not None:
                     st.text(l)
                     
             rows = []
-            date_re = re.compile(r"\b\d{1,2}[/-]\d{1,2}[/-][\dA-Za-z]{2,4}\b")
+            # Flexible date regex to catch '02/07/2025' or '02 07 2025'
+            date_re = re.compile(r"\b\d{1,2}[/\-\s]\d{1,2}[/\-\s]20\d{2}\b")
             
             for raw_line in ocr_lines:
                 d_match = date_re.search(raw_line)
                 if d_match:
-                    dt = d_match.group(0)
+                    dt = re.sub(r"\s+", "/", d_match.group(0))
                     rest = raw_line[d_match.end():]
                     vals, cleaned_rest = extract_amounts_clean(rest)
                     if vals:
                         amt = vals[0]
                         bal = vals[-1] if len(vals) > 1 else amt
-                        desc = re.sub(r"\b\d+\.\d{2}\b", "", cleaned_rest)
+                        desc = re.sub(r"\b\d{3,6}\.\d{2}\b", "", cleaned_rest)
                         desc = re.sub(r"\s+", " ", desc).strip(" |-:/.,") or "Bank Entry"
                         t_type = am_type(raw_line)
                         rows.append({
