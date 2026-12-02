@@ -67,10 +67,13 @@ def group_ocr_by_rows(raw_results, y_tol=28):
         merged_lines.append("  ".join(t for _, t in current_row))
     return merged_lines
 
-def clean_ocr_line(line):
-    s = re.sub(r"(\d),\s+(\d)", r"\1,\2", line)
-    s = re.sub(r"(\d[\d,]*)\s+(\d{2})\b", r"\1.\2", s)
-    return s
+def extract_amounts_clean(line_without_date):
+    # Remove commas inside numbers (e.g., '55,000.00' -> '55000.00', '2,100 00' -> '2100.00')
+    s = re.sub(r"(\d),\s*(\d)", r"\1\2", line_without_date)
+    s = re.sub(r"(\d+)\s+(\d{2})(?!\d)", r"\1.\2", s)
+    # Match full decimal amounts like 450.00, 55000.00, 12340.00
+    matches = re.findall(r"\b\d+\.\d{2}\b", s)
+    return [float(m) for m in matches], s
 
 uploaded_img = st.file_uploader("Upload Scanned Passbook Transaction Page (JPG/PNG)", type=["jpg", "jpeg", "png"])
 
@@ -91,30 +94,27 @@ if uploaded_img is not None:
                     
             rows = []
             date_re = re.compile(r"\b\d{1,2}[/-]\d{1,2}[/-][\dA-Za-z]{2,4}\b")
-            num_re = re.compile(r"\b\d{1,3}(?:,\d{3})*(?:\.\d{2})\b")
             
             for raw_line in ocr_lines:
-                line = clean_ocr_line(raw_line)
-                d_match = date_re.search(line)
-                nums = num_re.findall(line)
-                if d_match and nums:
+                d_match = date_re.search(raw_line)
+                if d_match:
                     dt = d_match.group(0)
-                    vals = [float(n.replace(",", "")) for n in nums]
-                    amt = vals[0]
-                    bal = vals[-1] if len(vals) > 1 else amt
-                    desc = re.sub(date_re, "", line)
-                    for n in nums:
-                        desc = desc.replace(n, "")
-                    desc = re.sub(r"\s+", " ", desc).strip(" |-:/") or "Bank Entry"
-                    t_type = am_type(line)
-                    rows.append({
-                        "date": dt,
-                        "desc": desc[:45],
-                        "type": t_type,
-                        "amount": amt,
-                        "balance": bal,
-                        "category": classify_category(desc, t_type)
-                    })
+                    rest = raw_line[d_match.end():]
+                    vals, cleaned_rest = extract_amounts_clean(rest)
+                    if vals:
+                        amt = vals[0]
+                        bal = vals[-1] if len(vals) > 1 else amt
+                        desc = re.sub(r"\b\d+\.\d{2}\b", "", cleaned_rest)
+                        desc = re.sub(r"\s+", " ", desc).strip(" |-:/.,") or "Bank Entry"
+                        t_type = am_type(raw_line)
+                        rows.append({
+                            "date": dt,
+                            "desc": desc[:45],
+                            "type": t_type,
+                            "amount": amt,
+                            "balance": bal,
+                            "category": classify_category(desc, t_type)
+                        })
                     
             if rows:
                 df = pd.DataFrame(rows)
@@ -139,7 +139,6 @@ if uploaded_img is not None:
                     with col_c:
                         st.bar_chart(exp_cat)
                         
-                    # Recurring Payments detection (matching your Colab notebook!)
                     debits["merchant_key"] = debits["desc"].apply(lambda x: "-".join(x.split("-")[:2]) if "-" in x else x[:15])
                     rec = debits.groupby("merchant_key").agg(count=("amount", "count"), total_spent=("amount", "sum"))
                     rec = rec[rec["count"] > 1]
