@@ -13,7 +13,6 @@ st.set_page_config(page_title="Bank Statement Analyser", page_icon="🏦", layou
 st.title("🏦 Bank Statement Analyser: Scanned Passbooks to Structured Data")
 st.write("Extract transactions via OCR + Regex, classify into 8 spending categories, detect recurring payments, and generate AI savings advice.")
 
-# Instant Language Selector at Top
 selected_lang = st.radio("🌐 Select Voice Language:", ["English", "తెలుగు (Telugu)", "हिन्दी (Hindi)"], horizontal=True)
 
 @st.cache_resource
@@ -82,10 +81,7 @@ def extract_transactions_from_image(pil_img):
     del processed
     gc.collect()
     lines = group_ocr_by_rows(raw_ocr, y_tolerance=18)
-    return lines, [r for line in lines if (r := clean_and_parse_row(line))]
-
-def mask_account_numbers(text):
-    return re.sub(r'\b\d{6,12}(\d{4})\b', r'XXXX-\1', re.sub(r'(\b\d{4}[\s-]?\d{4}[\s-]?)(\d{4}\b)', r'XXXX-XXXX-\2', text))
+    return [r for line in lines if (r := clean_and_parse_row(line))]
 
 def classify_category(desc, t_type):
     if t_type == "CR":
@@ -150,20 +146,12 @@ if uploaded_img is not None:
     image = Image.open(uploaded_img).convert("RGB")
     st.image(image, caption="Uploaded Passbook Scan", width=400)
     
-    # Cache OCR results in session_state so switching languages takes 0.01 seconds!
     if st.button("🔍 Extract Real Text & Analyse Spending") or st.session_state.get("last_file") != uploaded_img.name:
         with st.spinner("Extracting transactions..."):
-            raw_lines, extracted_lines = extract_transactions_from_image(image)
-            st.session_state["raw_lines"] = raw_lines
-            st.session_state["extracted_lines"] = extracted_lines
+            st.session_state["extracted_lines"] = extract_transactions_from_image(image)
             st.session_state["last_file"] = uploaded_img.name
 
-    raw_lines = st.session_state.get("raw_lines", [])
     extracted_lines = st.session_state.get("extracted_lines", [])
-
-    with st.expander("📄 Raw OCR Extracted Text (Account Numbers Masked)"):
-        for line in raw_lines:
-            st.text(mask_account_numbers(line))
 
     if not extracted_lines:
         st.warning("⚠️ Could not detect transaction rows clearly. Please upload a clear passbook scan.")
@@ -178,5 +166,16 @@ if uploaded_img is not None:
         top_c = exp_cat.index[0] if not exp_cat.empty else "none"
         top_a = int(exp_cat.iloc[0]) if not exp_cat.empty else 0
 
-        if "తెలుగు" in selected_lang:
-            rec_lang = "te-IN"
+        # 1. Extracted Transactions Table
+        st.subheader(f"1️⃣ Extracted Transactions Table ({len(df[df['type']=='CR'])} CR + {len(df[df['type']=='DR'])} DR)")
+        st.dataframe(df, use_container_width=True)
+        
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Income", f"₹{inc:,.2f}")
+        c2.metric("Spend", f"₹{spd:,.2f}")
+        c3.metric("Savings Rate", f"{sr:.1f}%")
+        
+        if inc > 0 and sr < 20.0:
+            st.error(f"🚨 **Critical Savings Alert:** Your savings rate is only **{sr:.1f}%**.")
+        elif inc > 0 and sr < 35.0:
+            st.warning(f"⚠️ **Savings Alert:** Your savings rate is **{sr:.1f}%**.")
