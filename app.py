@@ -52,7 +52,6 @@ def group_ocr_by_rows(ocr_results, y_tolerance=18):
     return rows
 
 def clean_and_parse_row(line):
-    # Ignore header/footer lines like "Period: 12/03/2026 to 28/04/2026"
     if any(h in line.upper() for h in ["PERIOD", "STATEMENT", "PASSBOOK", "A/C", "ACCOUNT", "BRANCH", "OPENING", "CLOSING", "PARTICULARS"]):
         return None
     dt_m = re.search(r'(\d{2})[/.\-1](\d{2})[/.\-1](\d{4})', line)
@@ -197,8 +196,9 @@ if uploaded_img is not None:
                         st.warning(f"⚠️ **High-Spend Alert:** Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**), which is **{exp_cat.iloc[0]/inc*100:.1f}%** of your monthly income!")
                         
                     debits["merchant_key"] = debits["desc"].apply(lambda x: "-".join(x.split("-")[:2]) if "-" in x else x[:15])
-                    rec = debits.groupby("merchant_key").agg(count=("amount", "count"), total_spent=("amount", "sum"))
-                    rec = rec[rec["count"] > 1]
+                    rec_all = debits.groupby("merchant_key").agg(count=("amount", "count"), total_spent=("amount", "sum"))
+                    is_recurring_bill = rec_all.index.str.lower().str.contains("rent|sip|bill|subscription|prime|netflix|spotify|emi|membership|broadband|electricity")
+                    rec = rec_all[(rec_all["count"] > 1) | is_recurring_bill]
                     st.subheader("3️⃣ Detected Recurring Payments")
                     st.dataframe(rec.reset_index().rename(columns={"merchant_key": "Merchant / Bill", "count": "Frequency", "total_spent": "Total (₹)"}), use_container_width=True)
                     
@@ -206,5 +206,3 @@ if uploaded_img is not None:
                     st.success(
                         f"**Savings Summary:** Your net savings rate is **{sr:.1f}%** (₹{inc - spd:,.2f} saved out of ₹{inc:,.2f} income). "
                         f"Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**). "
-                        f"Reducing repeat discretionary orders and automating your **investment or savings** SIP can boost your monthly savings rate above 35%."
-                    )
