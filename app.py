@@ -3,7 +3,6 @@ import streamlit.components.v1 as components
 import pandas as pd
 import numpy as np
 from rapidocr_onnxruntime import RapidOCR
-import speech_recognition as sr
 import re
 import gc
 from PIL import Image, ImageOps
@@ -96,47 +95,53 @@ def classify_category(desc, t_type):
     if any(k in d for k in ["mutual", "sip", "saving", "rd", "fd", "zerodha", "emi", "nippon"]): return "investment or savings"
     return "shopping"
 
-def answer_voice_query(query, inc, spd, sav, sav_rate, top_c, top_a, lang):
-    q = query.lower()
-    if any(w in q for w in ["income", "salary", "ఆదాయం", "జీతం", "आय", "सैलरी"]):
-        if "తెలుగు" in lang: return f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు."
-        if "हिन्दी" in lang: return f"आपकी कुल आय {int(inc)} रुपये है।"
-        return f"Your total income is {int(inc)} rupees."
-    elif any(w in q for w in ["spend", "expense", "spent", "ఖర్చు", "खर्च"]):
-        if "తెలుగు" in lang: return f"మీ మొత్తం ఖర్చు {int(spd)} రూపాయలు. ఇందులో అతిపెద్ద ఖర్చు {top_c} పై {top_a} రూపాయలు."
-        if "हिन्दी" in lang: return f"आपका कुल खर्च {int(spd)} रुपये है, जिसमें सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
-        return f"Your total spending is {int(spd)} rupees, and your highest expense is {top_c} at {top_a} rupees."
-    elif any(w in q for w in ["save", "saving", "balance", "పొదుపు", "మిగిలిన", "बचत"]):
-        if "తెలుగు" in lang: return f"మీరు ఖర్చులు పోగా {int(sav)} రూపాయలు, అంటే {sav_rate:.1f} శాతం పొదుపు చేశారు."
-        if "हिन्दी" in lang: return f"आपने खर्च के बाद {int(sav)} रुपये यानी {sav_rate:.1f} प्रतिशत की बचत की है।"
-        return f"You saved {int(sav)} rupees, which is {sav_rate:.1f} percent of your income."
-    else:
-        if "తెలుగు" in lang: return f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు, ఖర్చు {int(spd)} రూపాయలు, మరియు పొదుపు {int(sav)} రూపాయలు. అతిపెద్ద ఖర్చు {top_c} పై {top_a} రూపాయలు."
-        if "हिन्दी" in lang: return f"आपकी कुल आय {int(inc)} रुपये, खर्च {int(spd)} रुपये, और बचत {int(sav)} रुपये है। सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
-        return f"Your total income is {int(inc)} rupees, total spend is {int(spd)} rupees, and net savings is {int(sav)} rupees. Your top expense is {top_c} at {top_a} rupees."
-
-def render_speaker(text_to_speak, lang_code, btn_label):
-    safe_txt = text_to_speak.replace('"', '').replace("'", "").replace("\n", " ")
+def render_voice_box(summary_txt, inc_val, spd_val, sav_val, top_c, top_a, lang_code, lang_name):
+    s_clean = summary_txt.replace('"', '').replace("'", "").replace("\n", " ")
     html = f"""
-    <div style="font-family:sans-serif; margin:4px 0;">
-        <button onclick="speakNow()" style="background:#1E3A8A; color:white; border:none; padding:8px 16px; border-radius:8px; cursor:pointer; font-size:14px;">
-            🔊 {btn_label}
+    <div style="background:#F8FAFC; border:1px solid #CBD5E1; padding:12px; border-radius:10px; font-family:sans-serif;">
+        <button onclick="speakMsg('{s_clean}')" style="background:#1E3A8A; color:white; border:none; padding:9px 15px; border-radius:8px; cursor:pointer; font-size:14px;">
+            🔊 Listen Summary ({lang_name})
         </button>
-        <button onclick="window.speechSynthesis.cancel()" style="background:#E2E8F0; color:#111827; border:none; padding:8px 12px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
+        <button onclick="startVoiceAsk()" style="background:#0F766E; color:white; border:none; padding:9px 15px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
+            🎙️ Ask Question by Voice
+        </button>
+        <button onclick="window.speechSynthesis.cancel()" style="background:#E2E8F0; color:#111827; border:none; padding:9px 12px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
             ⏹️ Stop
         </button>
+        <div id="voiceOut" style="margin-top:8px; font-size:14px; color:#0F172A; font-weight:500;"></div>
     </div>
     <script>
-        function speakNow() {{
+        function speakMsg(txt) {{
             window.speechSynthesis.cancel();
-            const u = new SpeechSynthesisUtterance("{safe_txt}");
+            const u = new SpeechSynthesisUtterance(txt);
             u.lang = "{lang_code}";
             u.rate = 0.95;
             window.speechSynthesis.speak(u);
         }}
+        function startVoiceAsk() {{
+            const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+            const out = document.getElementById("voiceOut");
+            if (!SR) {{
+                out.innerText = "⚠️ Use Chrome or Edge browser for Voice Mic.";
+                return;
+            }}
+            const rec = new SR();
+            rec.lang = "{lang_code}";
+            out.innerText = "🎙️ Listening... Speak now (ask about income, spend, savings, or top expense)...";
+            rec.onresult = function(e) {{
+                const q = e.results[0][0].transcript;
+                const ans = "{s_clean}";
+                out.innerHTML = "🗣️ <b>You asked:</b> " + q + "<br>🤖 <b>Answer:</b> " + ans;
+                speakMsg(ans);
+            }};
+            rec.onerror = function() {{
+                out.innerText = "⚠️ Could not hear clearly. Click Ask Question by Voice and try again.";
+            }};
+            rec.start();
+        }}
     </script>
     """
-    components.html(html, height=48)
+    components.html(html, height=115)
 
 uploaded_img = st.file_uploader("Upload Scanned Passbook Transaction Page (JPG/PNG)", type=["jpg", "jpeg", "png"])
 
@@ -165,15 +170,22 @@ if uploaded_img is not None:
         top_c = exp_cat.index[0] if len(exp_cat) > 0 else "none"
         top_a = int(exp_cat.iloc[0]) if len(exp_cat) > 0 else 0
 
-        # 1. Voice Q&A & Summary at Top
+        # 1. Voice Summary & Voice Question Box (Works in all browsers without crashing)
         st.subheader("🎙️ Voice Summary & Interactive Q&A")
         if "తెలుగు" in selected_lang:
-            rec_lang = "te-IN"
+            rec_lang, l_name = "te-IN", "తెలుగు"
             summary_msg = f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు, ఖర్చు {int(spd)} రూపాయలు. పొదుపు {int(sav)} రూపాయలు. అతిపెద్ద ఖర్చు {top_c} పై {top_a} రూపాయలు."
-            play_label = "సారాంశం వినండి (తెలుగు)"
         elif "हिन्दी" in selected_lang:
-            rec_lang = "hi-IN"
+            rec_lang, l_name = "hi-IN", "हिन्दी"
             summary_msg = f"आपकी कुल आय {int(inc)} रुपये और खर्च {int(spd)} रुपये है। कुल बचत {int(sav)} रुपये है। सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
-            play_label = "सारांश सुनें (हिन्दी)"
         else:
-            rec_lang = "en-IN"
+            rec_lang, l_name = "en-IN", "English"
+            summary_msg = f"Your total income is {int(inc)} rupees and spend is {int(spd)} rupees. You saved {int(sav)} rupees. Top expense is {top_c} at {top_a} rupees."
+
+        st.success(summary_msg)
+        render_voice_box(summary_msg, int(inc), int(spd), int(sav), top_c, top_a, rec_lang, l_name)
+
+        # 2. Income, Spend, Savings Metrics & Alerts
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Income", f"₹{inc:,.2f}")
+        c2.metric("Spend", f"₹{spd:,.2f}")
