@@ -1,10 +1,9 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 import numpy as np
 from rapidocr_onnxruntime import RapidOCR
-from gtts import gTTS
 import speech_recognition as sr
-import io
 import re
 import gc
 from PIL import Image, ImageOps
@@ -14,6 +13,7 @@ st.set_page_config(page_title="Bank Statement Analyser", page_icon="🏦", layou
 st.title("🏦 Bank Statement Analyser: Scanned Passbooks to Structured Data")
 st.write("Extract transactions via OCR + Regex, classify into 8 spending categories, detect recurring payments, and generate AI savings advice.")
 
+# Instant Language Selector at Top
 selected_lang = st.radio("🌐 Select Voice Language:", ["English", "తెలుగు (Telugu)", "हिन्दी (Hindi)"], horizontal=True)
 
 @st.cache_resource
@@ -100,17 +100,10 @@ def classify_category(desc, t_type):
     if any(k in d for k in ["mutual", "sip", "saving", "rd", "fd", "zerodha", "emi", "nippon"]): return "investment or savings"
     return "shopping"
 
-def make_tts_audio(text, lang_code):
-    fp = io.BytesIO()
-    gTTS(text=text, lang=lang_code).write_to_fp(fp)
-    return fp.getvalue()
-
 def answer_voice_query(query, inc, spd, sav, sav_rate, exp_cat, lang):
     q = query.lower()
     top_c = exp_cat.index[0] if not exp_cat.empty else "none"
     top_a = int(exp_cat.iloc[0]) if not exp_cat.empty else 0
-    
-    # Check specific category or metric in question
     if any(w in q for w in ["income", "salary", "ఆదాయం", "జీతం", "आय", "सैलरी"]):
         if "తెలుగు" in lang: return f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు."
         if "हिन्दी" in lang: return f"आपकी कुल आय {int(inc)} रुपये है।"
@@ -128,44 +121,62 @@ def answer_voice_query(query, inc, spd, sav, sav_rate, exp_cat, lang):
         if "हिन्दी" in lang: return f"आपकी कुल आय {int(inc)} रुपये, खर्च {int(spd)} रुपये, और बचत {int(sav)} रुपये है। सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
         return f"Your total income is {int(inc)} rupees, total spend is {int(spd)} rupees, and net savings is {int(sav)} rupees. Your top expense is {top_c} at {top_a} rupees."
 
+def render_instant_speaker(text_to_speak, lang_code, btn_label):
+    safe_txt = text_to_speak.replace('"', '').replace("'", "").replace("\n", " ")
+    html = f"""
+    <div style="font-family:sans-serif; margin:4px 0;">
+        <button onclick="speakNow()" style="background:#1E3A8A; color:white; border:none; padding:8px 16px; border-radius:8px; cursor:pointer; font-size:14px;">
+            🔊 {btn_label}
+        </button>
+        <button onclick="window.speechSynthesis.cancel()" style="background:#E2E8F0; color:#111827; border:none; padding:8px 12px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
+            ⏹️ Stop
+        </button>
+    </div>
+    <script>
+        function speakNow() {{
+            window.speechSynthesis.cancel();
+            const u = new SpeechSynthesisUtterance("{safe_txt}");
+            u.lang = "{lang_code}";
+            u.rate = 0.95;
+            window.speechSynthesis.speak(u);
+        }}
+    </script>
+    """
+    components.html(html, height=48)
+
 uploaded_img = st.file_uploader("Upload Scanned Passbook Transaction Page (JPG/PNG)", type=["jpg", "jpeg", "png"])
 
 if uploaded_img is not None:
     image = Image.open(uploaded_img).convert("RGB")
     st.image(image, caption="Uploaded Passbook Scan", width=400)
     
-    if st.button("🔍 Extract Real Text & Analyse Spending"):
-        st.session_state["analysed"] = True
-
-    if st.session_state.get("analysed", False):
+    # Cache OCR results in session_state so switching languages takes 0.01 seconds!
+    if st.button("🔍 Extract Real Text & Analyse Spending") or st.session_state.get("last_file") != uploaded_img.name:
         with st.spinner("Extracting transactions..."):
             raw_lines, extracted_lines = extract_transactions_from_image(image)
-            with st.expander("📄 Raw OCR Extracted Text (Account Numbers Masked)"):
-                for line in raw_lines:
-                    st.text(mask_account_numbers(line))
-            if not extracted_lines:
-                st.warning("⚠️ Could not detect transaction rows clearly.")
-            else:
-                df = pd.DataFrame([{"date": dt, "desc": desc, "type": t, "amount": amt, "balance": bal, "category": classify_category(desc, t)} for dt, desc, t, amt, bal in extracted_lines])
-                inc = df[df["type"] == "CR"]["amount"].sum()
-                spd = df[df["type"] == "DR"]["amount"].sum()
-                sav = inc - spd
-                sr = (sav / inc * 100) if inc > 0 else 0.0
-                debits = df[df["type"] == "DR"].copy()
-                exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False) if not debits.empty else pd.Series(dtype=float)
-                top_c = exp_cat.index[0] if not exp_cat.empty else "none"
-                top_a = int(exp_cat.iloc[0]) if not exp_cat.empty else 0
+            st.session_state["raw_lines"] = raw_lines
+            st.session_state["extracted_lines"] = extracted_lines
+            st.session_state["last_file"] = uploaded_img.name
 
-                if "తెలుగు" in selected_lang:
-                    tts_lang, rec_lang = "te", "te-IN"
-                    summary_msg = f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు, ఖర్చు {int(spd)} రూపాయలు. పొదుపు {int(sav)} రూపాయలు. అతిపెద్ద ఖర్చు {top_c} పై {top_a} రూపాయలు."
-                elif "हिन्दी" in selected_lang:
-                    tts_lang, rec_lang = "hi", "hi-IN"
-                    summary_msg = f"आपकी कुल आय {int(inc)} रुपये और खर्च {int(spd)} रुपये है। कुल बचत {int(sav)} रुपये है। सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
-                else:
-                    tts_lang, rec_lang = "en", "en-IN"
-                    summary_msg = f"Your total income is {int(inc)} rupees and spend is {int(spd)} rupees. You saved {int(sav)} rupees. Top expense is {top_c} at {top_a} rupees."
+    raw_lines = st.session_state.get("raw_lines", [])
+    extracted_lines = st.session_state.get("extracted_lines", [])
 
-                st.subheader("🎙️ Voice Summary & Interactive Voice Q&A")
-                st.caption("🔊 Listen to Monthly Summary:")
-                st.audio(make_tts_audio(summary_msg, tts_lang), format="audio/mp3")
+    with st.expander("📄 Raw OCR Extracted Text (Account Numbers Masked)"):
+        for line in raw_lines:
+            st.text(mask_account_numbers(line))
+
+    if not extracted_lines:
+        st.warning("⚠️ Could not detect transaction rows clearly. Please upload a clear passbook scan.")
+    else:
+        df = pd.DataFrame([{"date": dt, "desc": desc, "type": t, "amount": amt, "balance": bal, "category": classify_category(desc, t)} for dt, desc, t, amt, bal in extracted_lines])
+        inc = df[df["type"] == "CR"]["amount"].sum()
+        spd = df[df["type"] == "DR"]["amount"].sum()
+        sav = inc - spd
+        sr = (sav / inc * 100) if inc > 0 else 0.0
+        debits = df[df["type"] == "DR"].copy()
+        exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False) if not debits.empty else pd.Series(dtype=float)
+        top_c = exp_cat.index[0] if not exp_cat.empty else "none"
+        top_a = int(exp_cat.iloc[0]) if not exp_cat.empty else 0
+
+        if "తెలుగు" in selected_lang:
+            rec_lang = "te-IN"
