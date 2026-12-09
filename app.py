@@ -67,6 +67,7 @@ def group_ocr_by_rows(ocr_results, y_tolerance=18):
     return rows
 
 def clean_and_parse_row(line):
+    # Ignore header/footer lines like "Period: 12/03/2026 to 28/04/2026"
     if any(h in line.upper() for h in ["PERIOD", "STATEMENT", "PASSBOOK", "A/C", "ACCOUNT", "BRANCH", "OPENING", "CLOSING", "PARTICULARS"]):
         return None
     dt_m = re.search(r'(\d{2})[/.\-1](\d{2})[/.\-1](\d{4})', line)
@@ -149,12 +150,9 @@ def classify_category(desc, t_type):
         return "shopping"
 
 def speak(txt, code):
-    try:
-        fp = io.BytesIO()
-        gTTS(text=txt, lang=code).write_to_fp(fp)
-        st.audio(fp.getvalue(), format="audio/mp3")
-    except Exception:
-        pass
+    fp = io.BytesIO()
+    gTTS(text=txt, lang=code).write_to_fp(fp)
+    st.audio(fp.getvalue(), format="audio/mp3")
 
 def get_reply(q_raw, inc, spd, sav, sr, top_c, top_a, rec_cnt, code):
     q = q_raw.lower()
@@ -186,7 +184,7 @@ code, locale = LANGS[st.radio("Select Language:", list(LANGS.keys()), horizontal
 if uploaded_img is not None:
     if st.session_state.get("last_uploaded") != uploaded_img.name:
         st.session_state["last_uploaded"] = uploaded_img.name
-        st.session_state["show_results"] = False
+        st.session_state["analysed"] = False
 
     image = Image.open(uploaded_img).convert("RGB")
     st.image(image, caption="Uploaded Passbook Scan", width=400)
@@ -196,9 +194,9 @@ if uploaded_img is not None:
             raw_lines, extracted_lines = extract_transactions_from_image(image)
             st.session_state["raw_lines"] = raw_lines
             st.session_state["extracted_lines"] = extracted_lines
-            st.session_state["show_results"] = True
+            st.session_state["analysed"] = True
 
-    if st.session_state.get("show_results", False):
+    if st.session_state.get("analysed", False):
         raw_lines = st.session_state.get("raw_lines", [])
         extracted_lines = st.session_state.get("extracted_lines", [])
         
