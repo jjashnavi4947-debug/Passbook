@@ -96,10 +96,8 @@ def classify_category(desc, t_type):
     if any(k in d for k in ["mutual", "sip", "saving", "rd", "fd", "zerodha", "emi", "nippon"]): return "investment or savings"
     return "shopping"
 
-def answer_voice_query(query, inc, spd, sav, sav_rate, exp_cat, lang):
+def answer_voice_query(query, inc, spd, sav, sav_rate, top_c, top_a, lang):
     q = query.lower()
-    top_c = exp_cat.index[0] if not exp_cat.empty else "none"
-    top_a = int(exp_cat.iloc[0]) if not exp_cat.empty else 0
     if any(w in q for w in ["income", "salary", "ఆదాయం", "జీతం", "आय", "सैलरी"]):
         if "తెలుగు" in lang: return f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు."
         if "हिन्दी" in lang: return f"आपकी कुल आय {int(inc)} रुपये है।"
@@ -117,7 +115,7 @@ def answer_voice_query(query, inc, spd, sav, sav_rate, exp_cat, lang):
         if "हिन्दी" in lang: return f"आपकी कुल आय {int(inc)} रुपये, खर्च {int(spd)} रुपये, और बचत {int(sav)} रुपये है। सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
         return f"Your total income is {int(inc)} rupees, total spend is {int(spd)} rupees, and net savings is {int(sav)} rupees. Your top expense is {top_c} at {top_a} rupees."
 
-def render_instant_speaker(text_to_speak, lang_code, btn_label):
+def render_speaker(text_to_speak, lang_code, btn_label):
     safe_txt = text_to_speak.replace('"', '').replace("'", "").replace("\n", " ")
     html = f"""
     <div style="font-family:sans-serif; margin:4px 0;">
@@ -144,7 +142,7 @@ uploaded_img = st.file_uploader("Upload Scanned Passbook Transaction Page (JPG/P
 
 if uploaded_img is not None:
     image = Image.open(uploaded_img).convert("RGB")
-    st.image(image, caption="Uploaded Passbook Scan", width=400)
+    st.image(image, caption="Uploaded Passbook Scan", width=350)
     
     if st.button("🔍 Extract Real Text & Analyse Spending") or st.session_state.get("last_file") != uploaded_img.name:
         with st.spinner("Extracting transactions..."):
@@ -161,21 +159,21 @@ if uploaded_img is not None:
         spd = df[df["type"] == "DR"]["amount"].sum()
         sav = inc - spd
         sr = (sav / inc * 100) if inc > 0 else 0.0
+        
         debits = df[df["type"] == "DR"].copy()
-        exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False) if not debits.empty else pd.Series(dtype=float)
-        top_c = exp_cat.index[0] if not exp_cat.empty else "none"
-        top_a = int(exp_cat.iloc[0]) if not exp_cat.empty else 0
+        exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False)
+        top_c = exp_cat.index[0] if len(exp_cat) > 0 else "none"
+        top_a = int(exp_cat.iloc[0]) if len(exp_cat) > 0 else 0
 
-        # 1. Extracted Transactions Table
-        st.subheader(f"1️⃣ Extracted Transactions Table ({len(df[df['type']=='CR'])} CR + {len(df[df['type']=='DR'])} DR)")
-        st.dataframe(df, use_container_width=True)
-        
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Income", f"₹{inc:,.2f}")
-        c2.metric("Spend", f"₹{spd:,.2f}")
-        c3.metric("Savings Rate", f"{sr:.1f}%")
-        
-        if inc > 0 and sr < 20.0:
-            st.error(f"🚨 **Critical Savings Alert:** Your savings rate is only **{sr:.1f}%**.")
-        elif inc > 0 and sr < 35.0:
-            st.warning(f"⚠️ **Savings Alert:** Your savings rate is **{sr:.1f}%**.")
+        # 1. Voice Q&A & Summary at Top
+        st.subheader("🎙️ Voice Summary & Interactive Q&A")
+        if "తెలుగు" in selected_lang:
+            rec_lang = "te-IN"
+            summary_msg = f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు, ఖర్చు {int(spd)} రూపాయలు. పొదుపు {int(sav)} రూపాయలు. అతిపెద్ద ఖర్చు {top_c} పై {top_a} రూపాయలు."
+            play_label = "సారాంశం వినండి (తెలుగు)"
+        elif "हिन्दी" in selected_lang:
+            rec_lang = "hi-IN"
+            summary_msg = f"आपकी कुल आय {int(inc)} रुपये और खर्च {int(spd)} रुपये है। कुल बचत {int(sav)} रुपये है। सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
+            play_label = "सारांश सुनें (हिन्दी)"
+        else:
+            rec_lang = "en-IN"
