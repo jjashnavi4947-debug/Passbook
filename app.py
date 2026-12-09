@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 import numpy as np
 from rapidocr_onnxruntime import RapidOCR
@@ -52,7 +53,6 @@ def group_ocr_by_rows(ocr_results, y_tolerance=18):
     return rows
 
 def clean_and_parse_row(line):
-    # Ignore header/footer lines like "Period: 12/03/2026 to 28/04/2026"
     if any(h in line.upper() for h in ["PERIOD", "STATEMENT", "PASSBOOK", "A/C", "ACCOUNT", "BRANCH", "OPENING", "CLOSING", "PARTICULARS"]):
         return None
     dt_m = re.search(r'(\d{2})[/.\-1](\d{2})[/.\-1](\d{4})', line)
@@ -208,3 +208,5 @@ if uploaded_img is not None:
                         f"Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**). "
                         f"Reducing repeat discretionary orders and automating your **investment or savings** SIP can boost your monthly savings rate above 35%."
                     )
+                    
+                    # 3-Language Voice Summary Buttons (English, Telugu, Hindi)
