@@ -3,7 +3,7 @@ import pandas as pd
 import numpy as np
 import easyocr
 import re
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 st.set_page_config(page_title="Bank Statement Analyser", page_icon="🏦", layout="centered")
 
@@ -16,7 +16,6 @@ def load_ocr():
 
 reader = load_ocr()
 
-# 3 Sample Passbook Layouts for Instant Testing
 SAMPLE_DATASETS = {
     "Sample 1: National Union Bank": {
         "header": "NATIONAL UNION BANK | A/C No: 3021 4456 7890",
@@ -82,7 +81,16 @@ def mask_pii(text):
     masked = re.sub(r'(\b\d{4}[\s-]?\d{4}[\s-]?)(\d{4}\b)', r'XXXX-XXXX-\2', text)
     return re.sub(r'\b\d{6,12}(\d{4})\b', r'XXXX-\1', masked)
 
-def group_ocr_by_rows(ocr_results, y_tolerance=18):
+# Preprocess image (Grayscale + AutoContrast + 2x Upscale) for high OCR accuracy
+def preprocess_for_ocr(pil_img):
+    gray = ImageOps.grayscale(pil_img)
+    enhanced = ImageOps.autocontrast(gray)
+    w, h = enhanced.size
+    if w < 1400:
+        enhanced = enhanced.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
+    return np.array(enhanced)
+
+def group_ocr_by_rows(ocr_results, y_tolerance=28):
     items = []
     for bbox, text, _ in ocr_results:
         y_center = (bbox[0][1] + bbox[2][1]) / 2.0
@@ -105,17 +113,44 @@ def group_ocr_by_rows(ocr_results, y_tolerance=18):
 
 def parse_dynamic_ocr(lines):
     parsed = []
-    date_re = re.compile(r'(\d{2}[/-]\d{2}[/-]\d{2,4})')
-    num_re = re.compile(r'\b\d{1,3}(?:,\d{3})*(?:\.\d{2})\b|\b\d+(?:\.\d{2})\b')
+    # Flexible date matcher (handles / - . or OCR misreading / as 1)
+    date_re = re.compile(r'(\d{2}[/.\-1]\d{2}[/.\-1]\d{4})')
+    num_re = re.compile(r'\b\d{1,3}(?:,\d{3})*(?:[.,\s]\d{2})\b|\b\d+(?:[.,]\d{2})\b')
+    
     for line in lines:
         dt_m = date_re.search(line)
-        nums = num_re.findall(line)
-        if dt_m and len(nums) >= 1:
-            dt = dt_m.group(1)
-            vals = [float(n.replace(",", "")) for n in nums]
-            amt, bal = vals[0], (vals[-1] if len(vals) > 1 else 0.0)
-            t_type = "CR" if any(k in line.upper() for k in ["CR", "CREDIT", "SALARY", "DEPOSIT", "INVOICE"]) else "DR"
-            desc = re.sub(r'\b(CR|DR)\b', '', num_re.sub("", date_re.sub("", line)), flags=re.I).strip(" -|:")
+        if not dt_m:
+            continue
+        raw_dt = dt_m.group(1)
+        # Normalize date separator to /
+        dt = f"{raw_dt[:2]}/{raw_dt[3:5]}/{raw_dt[6:]}"
+        rest = line[dt_m.end():].strip()
+        
+        rest_fixed = re.sub(r'(\d[\d,]*)\s+(\d{2})\b', r'\1.\2', rest)
+        nums = num_re.findall(rest_fixed)
+        
+        if len(nums) >= 1:
+            vals = []
+            for n in nums:
+                clean_n = n.replace(",", "").replace(" ", ".")
+                try:
+                    vals.append(float(clean_n))
+                except ValueError:
+                    pass
+            if not vals:
+                continue
+                
+            amt = vals[0]
+            bal = vals[-1] if len(vals) > 1 else 0.0
+            
+            upper_words = re.findall(r'\b[A-Z]+\b', rest_fixed.upper())
+            if any(w in ["CR", "CREDIT", "SALARY", "DEPOSIT", "INVOICE"] for w in upper_words):
+                t_type = "CR"
+            else:
+                t_type = "DR"
+                
+            desc = num_re.sub("", rest_fixed)
+            desc = re.sub(r'\b(CR|DR)\b', '', desc, flags=re.I).strip(" -|:,.")
             parsed.append((dt, desc if len(desc) >= 3 else "BANK-TXN", t_type, amt, bal))
     return parsed
 
@@ -140,7 +175,6 @@ def classify_category(desc, t_type):
     else:
         return "shopping"
 
-# Input Options: Sample Selector OR Custom Upload
 sample_choice = st.selectbox("Quick Test (Select a Sample Passbook):", ["Upload My Own Image"] + list(SAMPLE_DATASETS.keys()))
 uploaded_img = st.file_uploader("Upload Scanned Passbook Transaction Page (JPG/PNG)", type=["jpg", "jpeg", "png"])
 
@@ -160,9 +194,10 @@ if image is not None:
     st.image(image, caption="Passbook Scan Ready", width=500)
     
     if st.button("🔍 Extract Real Text & Analyse Spending"):
-        with st.spinner("Running OCR + Regex table extraction..."):
-            raw_ocr = reader.readtext(np.array(image), detail=1)
-            reconstructed = group_ocr_by_rows(raw_ocr)
+        with st.spinner("Enhancing image & running OCR + Regex table extraction..."):
+            processed_arr = preprocess_for_ocr(image)
+            raw_ocr = reader.readtext(processed_arr, detail=1)
+            reconstructed = group_ocr_by_rows(raw_ocr, y_tolerance=30)
             raw_block = (header_text + "\n" if header_text else "") + "\n".join(reconstructed)
             
             st.info("🔒 **PII Privacy Masking Active:** Account numbers automatically redacted (`XXXX-XXXX-XXXX`).")
@@ -179,23 +214,3 @@ if image is not None:
                 
                 st.subheader(f"1️⃣ Extracted Transactions Table ({len(df[df['type']=='CR'])} CR + {len(df[df['type']=='DR'])} DR)")
                 st.dataframe(df, use_container_width=True)
-                st.download_button("⬇️ Download CSV Report", data=df.to_csv(index=False).encode("utf-8"), file_name="statement_analysis.csv", mime="text/csv")
-                
-                inc = df[df["type"] == "CR"]["amount"].sum()
-                spd = df[df["type"] == "DR"]["amount"].sum()
-                sr = ((inc - spd) / inc * 100) if inc > 0 else 0.0
-                
-                c1, c2, c3 = st.columns(3)
-                c1.metric("Income", f"₹{inc:,.2f}")
-                c2.metric("Spend", f"₹{spd:,.2f}")
-                c3.metric("Savings Rate", f"{sr:.1f}%")
-                
-                st.subheader("2️⃣ Spend by Category")
-                debits = df[df["type"] == "DR"].copy()
-                if not debits.empty:
-                    exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False)
-                    col_t, col_c = st.columns([1, 1.3])
-                    with col_t:
-                        st.dataframe(exp_cat.reset_index().rename(columns={"category": "Category", "amount": "Total (₹)"}), use_container_width=True)
-                    with col_c:
-                        st.bar_chart(exp_cat)
