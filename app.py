@@ -129,35 +129,39 @@ uploaded_img = st.file_uploader("Upload Scanned Passbook Transaction Page (JPG/P
 code, locale = LANGS[st.radio("Select Language:", list(LANGS.keys()), horizontal=True)]
 
 if uploaded_img is not None:
+    if st.session_state.get("last_file") != uploaded_img.name:
+        st.session_state["last_file"] = uploaded_img.name
+        st.session_state["analysed"] = False
+
     image = Image.open(uploaded_img).convert("RGB")
     st.image(image, caption="Uploaded Passbook Scan", width=400)
-    if st.button("🔍 Extract Real Text & Analyse Spending") or st.session_state.get("last_file") != uploaded_img.name:
+    
+    if st.button("🔍 Extract Real Text & Analyse Spending"):
         with st.spinner("Extracting transactions..."):
             raw_lines, extracted_lines = extract_transactions_from_image(image)
-            st.session_state["raw_lines"], st.session_state["extracted_lines"], st.session_state["last_file"] = raw_lines, extracted_lines, uploaded_img.name
+            st.session_state["raw_lines"], st.session_state["extracted_lines"] = raw_lines, extracted_lines
+            st.session_state["analysed"] = True
 
-    raw_lines, extracted_lines = st.session_state.get("raw_lines", []), st.session_state.get("extracted_lines", [])
-    with st.expander("📄 Raw OCR Extracted Text (Account Numbers Masked)"):
-        for line in raw_lines:
-            st.text(mask_account_numbers(line))
-    if not extracted_lines:
-        st.warning("⚠️ Could not detect transaction rows clearly. Please upload a clear passbook scan.")
-    else:
-        df = pd.DataFrame([{"date": dt, "desc": desc, "type": t, "amount": amt, "balance": bal, "category": classify_category(desc, t)} for dt, desc, t, amt, bal in extracted_lines])
-        st.subheader(f"1️⃣ Extracted Transactions Table ({len(df[df['type']=='CR'])} CR + {len(df[df['type']=='DR'])} DR)")
-        st.dataframe(df, use_container_width=True)
-        inc, spd = df[df["type"] == "CR"]["amount"].sum(), df[df["type"] == "DR"]["amount"].sum()
-        sav, sr = inc - spd, (((inc - spd) / inc * 100) if inc > 0 else 0.0)
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Income", f"₹{inc:,.2f}")
-        c2.metric("Spend", f"₹{spd:,.2f}")
-        c3.metric("Savings Rate", f"{sr:.1f}%")
-        if inc > 0 and sr < 20.0: st.error(f"🚨 **Critical Savings Alert:** Your savings rate is only **{sr:.1f}%**. Cut down unnecessary expenses to save at least 20% of your income!")
-        elif inc > 0 and sr < 35.0: st.warning(f"⚠️ **Savings Alert:** Your savings rate is **{sr:.1f}%**. Reducing repeat discretionary orders can boost your savings above **35%**.")
-        st.subheader("2️⃣ Spend by Category")
-        debits = df[df["type"] == "DR"].copy()
-        if not debits.empty:
-            exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False)
-            col_t, col_c = st.columns([1, 1.3])
-            with col_t: st.dataframe(exp_cat.reset_index().rename(columns={"category": "Category", "amount": "Total (₹)"}), use_container_width=True)
-            with col_c: st.bar_chart(exp_cat)
+    if st.session_state.get("analysed", False):
+        raw_lines, extracted_lines = st.session_state.get("raw_lines", []), st.session_state.get("extracted_lines", [])
+        with st.expander("📄 Raw OCR Extracted Text (Account Numbers Masked)"):
+            for line in raw_lines:
+                st.text(mask_account_numbers(line))
+        if not extracted_lines:
+            st.warning("⚠️ Could not detect transaction rows clearly. Please upload a clear passbook scan.")
+        else:
+            df = pd.DataFrame([{"date": dt, "desc": desc, "type": t, "amount": amt, "balance": bal, "category": classify_category(desc, t)} for dt, desc, t, amt, bal in extracted_lines])
+            st.subheader(f"1️⃣ Extracted Transactions Table ({len(df[df['type']=='CR'])} CR + {len(df[df['type']=='DR'])} DR)")
+            st.dataframe(df, use_container_width=True)
+            inc, spd = df[df["type"] == "CR"]["amount"].sum(), df[df["type"] == "DR"]["amount"].sum()
+            sav, sr = inc - spd, (((inc - spd) / inc * 100) if inc > 0 else 0.0)
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Income", f"₹{inc:,.2f}")
+            c2.metric("Spend", f"₹{spd:,.2f}")
+            c3.metric("Savings Rate", f"{sr:.1f}%")
+            if inc > 0 and sr < 20.0: st.error(f"🚨 **Critical Savings Alert:** Your savings rate is only **{sr:.1f}%**. Cut down unnecessary expenses to save at least 20% of your income!")
+            elif inc > 0 and sr < 35.0: st.warning(f"⚠️ **Savings Alert:** Your savings rate is **{sr:.1f}%**. Reducing repeat discretionary orders can boost your savings above **35%**.")
+            st.subheader("2️⃣ Spend by Category")
+            debits = df[df["type"] == "DR"].copy()
+            if not debits.empty:
+                exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False)
