@@ -107,9 +107,12 @@ def classify_category(desc, t_type):
     return "shopping"
 
 def speak(txt, code):
-    fp = io.BytesIO()
-    gTTS(text=txt, lang=code).write_to_fp(fp)
-    st.audio(fp.getvalue(), format="audio/mp3")
+    try:
+        fp = io.BytesIO()
+        gTTS(text=txt, lang=code).write_to_fp(fp)
+        st.audio(fp.getvalue(), format="audio/mp3")
+    except Exception:
+        pass
 
 def get_finance_reply(q_raw, inc, spd, sav, sr, top_c, top_a, rec_count, code):
     q = q_raw.lower()
@@ -153,15 +156,18 @@ if uploaded_img is not None:
             df = pd.DataFrame([{"date": dt, "desc": desc, "type": t, "amount": amt, "balance": bal, "category": classify_category(desc, t)} for dt, desc, t, amt, bal in extracted_lines])
             st.subheader(f"1️⃣ Extracted Transactions Table ({len(df[df['type']=='CR'])} CR + {len(df[df['type']=='DR'])} DR)")
             st.dataframe(df, use_container_width=True)
+            
             inc, spd = df[df["type"] == "CR"]["amount"].sum(), df[df["type"] == "DR"]["amount"].sum()
             sav, sr = inc - spd, (((inc - spd) / inc * 100) if inc > 0 else 0.0)
             c1, c2, c3 = st.columns(3)
             c1.metric("Income", f"₹{inc:,.2f}")
             c2.metric("Spend", f"₹{spd:,.2f}")
             c3.metric("Savings Rate", f"{sr:.1f}%")
-            if inc > 0 and sr < 20.0: st.error(f"🚨 **Critical Savings Alert:** Your savings rate is only **{sr:.1f}%**. Cut down unnecessary expenses to save at least 20% of your income!")
-            elif inc > 0 and sr < 35.0: st.warning(f"⚠️ **Savings Alert:** Your savings rate is **{sr:.1f}%**. Reducing repeat discretionary orders can boost your savings above **35%**.")
+            
+            if inc > 0 and sr < 20.0:
+                st.error(f"🚨 **Critical Savings Alert:** Your savings rate is only **{sr:.1f}%**. Cut down unnecessary expenses to save at least 20% of your income!")
+            elif inc > 0 and sr < 35.0:
+                st.warning(f"⚠️ **Savings Alert:** Your savings rate is **{sr:.1f}%**. Reducing repeat discretionary orders can boost your savings above **35%**.")
+            
             st.subheader("2️⃣ Spend by Category")
             debits = df[df["type"] == "DR"].copy()
-            if not debits.empty:
-                exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False)
