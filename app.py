@@ -26,20 +26,13 @@ def preprocess_for_ocr(pil_img):
         scale = 1000 / max(w, h)
         pil_img = pil_img.resize((int(w * scale), int(h * scale)), Image.Resampling.BILINEAR)
     gray = ImageOps.grayscale(pil_img)
-    enhanced = ImageOps.autocontrast(gray)
-    return np.array(enhanced)
+    return np.array(ImageOps.autocontrast(gray))
 
 def group_ocr_by_rows(ocr_results, y_tolerance=18):
     if not ocr_results:
         return []
-    items = []
-    for item in ocr_results:
-        bbox, text = item[0], item[1]
-        y_center = (bbox[0][1] + bbox[2][1]) / 2.0
-        x_left = bbox[0][0]
-        items.append((y_center, x_left, text))
+    items = [((item[0][0][1] + item[0][2][1]) / 2.0, item[0][0][0], item[1]) for item in ocr_results]
     items.sort(key=lambda x: x[0])
-    
     rows, current_row, last_y = [], [], None
     for y, x, text in items:
         if last_y is None or abs(y - last_y) <= y_tolerance:
@@ -62,20 +55,13 @@ def clean_and_parse_row(line):
         return None
     dt = f"{dt_m.group(1)}/{dt_m.group(2)}/{dt_m.group(3)}"
     rest = line[dt_m.end():].strip()
-    
     rest_clean = re.sub(r'(\d)\s*,\s*(\d)', r'\1\2', rest)
     rest_clean = re.sub(r'(\d)\s*[.,]+\s*(\d{2})\b', r'\1.\2', rest_clean)
-    
     decimal_matches = list(re.finditer(r'(?<!\d)(\d+\.\d{2})(?!\d)', rest_clean))
-    
     if len(decimal_matches) >= 2:
-        amt = float(decimal_matches[-2].group(1))
-        bal = float(decimal_matches[-1].group(1))
-        desc_end = decimal_matches[-2].start()
+        amt, bal, desc_end = float(decimal_matches[-2].group(1)), float(decimal_matches[-1].group(1)), decimal_matches[-2].start()
     elif len(decimal_matches) == 1:
-        amt = float(decimal_matches[0].group(1))
-        bal = 0.0
-        desc_end = decimal_matches[0].start()
+        amt, bal, desc_end = float(decimal_matches[0].group(1)), 0.0, decimal_matches[0].start()
     else:
         num_matches = list(re.finditer(r'(?<!\d)(\d{2,7})(?!\d)', rest_clean))
         if not num_matches:
@@ -83,60 +69,36 @@ def clean_and_parse_row(line):
         amt = float(num_matches[-2].group(1)) if len(num_matches) >= 2 else float(num_matches[0].group(1))
         bal = float(num_matches[-1].group(1)) if len(num_matches) >= 2 else 0.0
         desc_end = num_matches[-2].start() if len(num_matches) >= 2 else num_matches[0].start()
-        
     upper_words = re.findall(r'\b[A-Z]+\b', rest_clean.upper())
-    if any(w in ["CR", "CREDIT", "SALARY", "DEPOSIT", "INVOICE", "REFUND", "INTEREST", "CASHBACK", "DIVIDEND", "BONUS"] for w in upper_words):
-        t_type = "CR"
-    else:
-        t_type = "DR"
-        
-    desc = rest_clean[:desc_end] if desc_end > 0 else rest_clean
-    desc = re.sub(r'\b(CR|DR)\b', '', desc, flags=re.I).strip(" -|:,.")
-    if len(desc) < 3:
-        desc = "BANK-TRANSACTION"
-        
-    return (dt, desc, t_type, amt, bal)
+    t_type = "CR" if any(w in ["CR", "CREDIT", "SALARY", "DEPOSIT", "INVOICE", "REFUND", "INTEREST", "CASHBACK", "DIVIDEND", "BONUS"] for w in upper_words) else "DR"
+    desc = re.sub(r'\b(CR|DR)\b', '', rest_clean[:desc_end] if desc_end > 0 else rest_clean, flags=re.I).strip(" -|:,.")
+    return (dt, desc if len(desc) >= 3 else "BANK-TRANSACTION", t_type, amt, bal)
 
 def extract_transactions_from_image(pil_img):
     processed = preprocess_for_ocr(pil_img)
     raw_ocr, _ = ocr_engine(processed)
     del processed
     gc.collect()
-    
     lines = group_ocr_by_rows(raw_ocr, y_tolerance=18)
-    parsed = []
-    for line in lines:
-        row = clean_and_parse_row(line)
-        if row:
-            parsed.append(row)
-    return lines, parsed
+    return lines, [r for line in lines if (r := clean_and_parse_row(line))]
 
 def mask_account_numbers(text):
-    masked = re.sub(r'(\b\d{4}[\s-]?\d{4}[\s-]?)(\d{4}\b)', r'XXXX-XXXX-\2', text)
-    return re.sub(r'\b\d{6,12}(\d{4})\b', r'XXXX-\1', masked)
+    return re.sub(r'\b\d{6,12}(\d{4})\b', r'XXXX-\1', re.sub(r'(\b\d{4}[\s-]?\d{4}[\s-]?)(\d{4}\b)', r'XXXX-XXXX-\2', text))
 
 def classify_category(desc, t_type):
     if t_type == "CR":
         return "salary"
     d = desc.lower()
-    if "rent" in d:
-        return "rent"
-    elif any(k in d for k in ["grocery", "bigbasket", "mart", "super", "dmart", "ratnadeep", "more", "blinkit", "zepto"]):
-        return "groceries"
-    elif any(k in d for k in ["electricity", "utility", "bill", "water", "gas", "broadband", "power", "apcpdcl", "excnet", "jiofiber"]):
-        return "electricity or utility bill"
-    elif any(k in d for k in ["swiggy", "zomato", "uber", "food", "restaurant", "dining", "sweet", "coffee", "minerva", "dominos"]):
-        return "food delivery or dining out"
-    elif any(k in d for k in ["netflix", "subscription", "prime", "spotify", "inox", "pvr", "bookmyshow"]):
-        return "entertainment subscription"
-    elif any(k in d for k in ["atm", "withdrawal", "cash", "wdl"]):
-        return "cash withdrawal"
-    elif any(k in d for k in ["mutual", "sip", "saving", "rd", "fd", "zerodha", "emi", "nippon"]):
-        return "investment or savings"
-    else:
-        return "shopping"
+    if "rent" in d: return "rent"
+    if any(k in d for k in ["grocery", "bigbasket", "mart", "super", "dmart", "ratnadeep", "more", "blinkit", "zepto"]): return "groceries"
+    if any(k in d for k in ["electricity", "utility", "bill", "water", "gas", "broadband", "power", "apcpdcl", "excnet", "jiofiber"]): return "electricity or utility bill"
+    if any(k in d for k in ["swiggy", "zomato", "uber", "food", "restaurant", "dining", "sweet", "coffee", "minerva", "dominos"]): return "food delivery or dining out"
+    if any(k in d for k in ["netflix", "subscription", "prime", "spotify", "inox", "pvr", "bookmyshow"]): return "entertainment subscription"
+    if any(k in d for k in ["atm", "withdrawal", "cash", "wdl"]): return "cash withdrawal"
+    if any(k in d for k in ["mutual", "sip", "saving", "rd", "fd", "zerodha", "emi", "nippon"]): return "investment or savings"
+    return "shopping"
 
-def render_voice_assistant(summary_txt, inc_v, spd_v, sav_v, top_c, top_a, lang_code, lang_label):
+def render_voice_box(summary_txt, lang_code, lang_label):
     s_clean = summary_txt.replace('"', '').replace("'", "").replace("\n", " ")
     html = f"""
     <div style="background:#F8FAFC; border:1px solid #CBD5E1; padding:12px; border-radius:10px; font-family:sans-serif; margin-top:8px;">
@@ -207,22 +169,8 @@ if uploaded_img is not None:
     if not extracted_lines:
         st.warning("⚠️ Could not detect transaction rows clearly. Please upload a clear passbook scan.")
     else:
-        rows = []
-        for dt, desc, t_type, amt, bal in extracted_lines:
-            rows.append({
-                "date": dt,
-                "desc": desc,
-                "type": t_type,
-                "amount": amt,
-                "balance": bal,
-                "category": classify_category(desc, t_type)
-            })
-            
-        df = pd.DataFrame(rows)
-        cr_count = len(df[df["type"] == "CR"])
-        dr_count = len(df[df["type"] == "DR"])
-        
-        st.subheader(f"1️⃣ Extracted Transactions Table ({cr_count} CR + {dr_count} DR)")
+        df = pd.DataFrame([{"date": dt, "desc": desc, "type": t, "amount": amt, "balance": bal, "category": classify_category(desc, t)} for dt, desc, t, amt, bal in extracted_lines])
+        st.subheader(f"1️⃣ Extracted Transactions Table ({len(df[df['type']=='CR'])} CR + {len(df[df['type']=='DR'])} DR)")
         st.dataframe(df, use_container_width=True)
         
         inc = df[df["type"] == "CR"]["amount"].sum()
@@ -231,3 +179,16 @@ if uploaded_img is not None:
         
         c1, c2, c3 = st.columns(3)
         c1.metric("Income", f"₹{inc:,.2f}")
+        c2.metric("Spend", f"₹{spd:,.2f}")
+        c3.metric("Savings Rate", f"{sr:.1f}%")
+        
+        if inc > 0 and sr < 20.0:
+            st.error(f"🚨 **Critical Savings Alert:** Your savings rate is only **{sr:.1f}%**. Cut down unnecessary expenses to save at least 20% of your income!")
+        elif inc > 0 and sr < 35.0:
+            st.warning(f"⚠️ **Savings Alert:** Your savings rate is **{sr:.1f}%**. Reducing repeat discretionary orders can boost your savings above **35%**.")
+        
+        st.subheader("2️⃣ Spend by Category")
+        debits = df[df["type"] == "DR"].copy()
+        if not debits.empty:
+            exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False)
+            col_t, col_c = st.columns([1, 1.3])
