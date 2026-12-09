@@ -81,7 +81,6 @@ def mask_pii(text):
     masked = re.sub(r'(\b\d{4}[\s-]?\d{4}[\s-]?)(\d{4}\b)', r'XXXX-XXXX-\2', text)
     return re.sub(r'\b\d{6,12}(\d{4})\b', r'XXXX-\1', masked)
 
-# Preprocess image (Grayscale + AutoContrast + 2x Upscale) for high OCR accuracy
 def preprocess_for_ocr(pil_img):
     gray = ImageOps.grayscale(pil_img)
     enhanced = ImageOps.autocontrast(gray)
@@ -113,43 +112,44 @@ def group_ocr_by_rows(ocr_results, y_tolerance=28):
 
 def parse_dynamic_ocr(lines):
     parsed = []
-    # Flexible date matcher (handles / - . or OCR misreading / as 1)
     date_re = re.compile(r'(\d{2}[/.\-1]\d{2}[/.\-1]\d{4})')
-    num_re = re.compile(r'\b\d{1,3}(?:,\d{3})*(?:[.,\s]\d{2})\b|\b\d+(?:[.,]\d{2})\b')
+    # Match full currency amounts (e.g., 15,000.00 or 450.00 or 3,200) and ignore tiny decimal fragments
+    money_re = re.compile(r'(?<!\d)(\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d{2,6}\.\d{2})(?!\d)')
     
     for line in lines:
         dt_m = date_re.search(line)
         if not dt_m:
             continue
         raw_dt = dt_m.group(1)
-        # Normalize date separator to /
         dt = f"{raw_dt[:2]}/{raw_dt[3:5]}/{raw_dt[6:]}"
         rest = line[dt_m.end():].strip()
         
-        rest_fixed = re.sub(r'(\d[\d,]*)\s+(\d{2})\b', r'\1.\2', rest)
-        nums = num_re.findall(rest_fixed)
+        # Fix common OCR spacing before .00 (e.g. "680 , 00" -> "680.00")
+        rest_clean = re.sub(r'(\d)\s*[.,]+\s*(\d{2})\b', r'\1.\2', rest)
+        nums = money_re.findall(rest_clean)
         
-        if len(nums) >= 1:
-            vals = []
-            for n in nums:
-                clean_n = n.replace(",", "").replace(" ", ".")
-                try:
-                    vals.append(float(clean_n))
-                except ValueError:
-                    pass
-            if not vals:
-                continue
+        vals = []
+        for n in nums:
+            try:
+                v = float(n.replace(",", ""))
+                if v >= 10.0:  # Ignore OCR noise < 10
+                    vals.append(v)
+            except ValueError:
+                pass
                 
+        if len(vals) >= 1:
             amt = vals[0]
             bal = vals[-1] if len(vals) > 1 else 0.0
             
-            upper_words = re.findall(r'\b[A-Z]+\b', rest_fixed.upper())
+            upper_words = re.findall(r'\b[A-Z]+\b', rest_clean.upper())
             if any(w in ["CR", "CREDIT", "SALARY", "DEPOSIT", "INVOICE"] for w in upper_words):
                 t_type = "CR"
             else:
                 t_type = "DR"
                 
-            desc = num_re.sub("", rest_fixed)
+            # Extract clean description before the first money value
+            first_num_pos = rest_clean.find(nums[0])
+            desc = rest_clean[:first_num_pos] if first_num_pos > 0 else rest_clean
             desc = re.sub(r'\b(CR|DR)\b', '', desc, flags=re.I).strip(" -|:,.")
             parsed.append((dt, desc if len(desc) >= 3 else "BANK-TXN", t_type, amt, bal))
     return parsed
