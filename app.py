@@ -20,11 +20,14 @@ def preprocess_for_ocr(pil_img):
     gray = ImageOps.grayscale(pil_img)
     enhanced = ImageOps.autocontrast(gray)
     w, h = enhanced.size
-    if w < 1400:
+    if w > 1200:
+        scale = 1200 / w
+        enhanced = enhanced.resize((1200, int(h * scale)), Image.Resampling.LANCZOS)
+    elif w < 900:
         enhanced = enhanced.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
     return np.array(enhanced)
 
-def group_ocr_by_rows(ocr_results, y_tolerance=28):
+def group_ocr_by_rows(ocr_results, y_tolerance=24):
     items = []
     for bbox, text, _ in ocr_results:
         y_center = (bbox[0][1] + bbox[2][1]) / 2.0
@@ -56,7 +59,6 @@ def clean_and_parse_row(line):
     rest_clean = re.sub(r'(\d)\s*,\s*(\d)', r'\1\2', rest)
     rest_clean = re.sub(r'(\d)\s*[.,]+\s*(\d{2})\b', r'\1.\2', rest_clean)
     
-    # Only match numbers that have decimal .XX (like 450.00, 12340.00) so order IDs like 8827 are ignored
     decimal_matches = list(re.finditer(r'(?<!\d)(\d+\.\d{2})(?!\d)', rest_clean))
     
     if len(decimal_matches) >= 2:
@@ -76,7 +78,7 @@ def clean_and_parse_row(line):
         desc_end = num_matches[-2].start() if len(num_matches) >= 2 else num_matches[0].start()
         
     upper_words = re.findall(r'\b[A-Z]+\b', rest_clean.upper())
-    if any(w in ["CR", "CREDIT", "SALARY", "DEPOSIT", "INVOICE", "REFUND"] for w in upper_words):
+    if any(w in ["CR", "CREDIT", "SALARY", "DEPOSIT", "INVOICE", "REFUND", "INTEREST", "CASHBACK", "DIVIDEND", "BONUS"] for w in upper_words):
         t_type = "CR"
     else:
         t_type = "DR"
@@ -91,7 +93,7 @@ def clean_and_parse_row(line):
 def extract_transactions_from_image(pil_img):
     processed = preprocess_for_ocr(pil_img)
     raw_ocr = reader.readtext(processed, detail=1)
-    lines = group_ocr_by_rows(raw_ocr, y_tolerance=28)
+    lines = group_ocr_by_rows(raw_ocr, y_tolerance=24)
     
     parsed = []
     for line in lines:
@@ -110,17 +112,17 @@ def classify_category(desc, t_type):
     d = desc.lower()
     if "rent" in d:
         return "rent"
-    elif any(k in d for k in ["grocery", "bigbasket", "mart", "super", "dmart"]):
+    elif any(k in d for k in ["grocery", "bigbasket", "mart", "super", "dmart", "ratnadeep", "more", "blinkit", "zepto"]):
         return "groceries"
-    elif any(k in d for k in ["electricity", "utility", "bill", "water", "gas", "broadband"]):
+    elif any(k in d for k in ["electricity", "utility", "bill", "water", "gas", "broadband", "power", "apcpdcl", "excnet", "jiofiber"]):
         return "electricity or utility bill"
-    elif any(k in d for k in ["swiggy", "zomato", "uber", "food", "restaurant", "dining"]):
+    elif any(k in d for k in ["swiggy", "zomato", "uber", "food", "restaurant", "dining", "sweet", "coffee", "minerva", "dominos"]):
         return "food delivery or dining out"
-    elif any(k in d for k in ["netflix", "subscription", "prime", "spotify"]):
+    elif any(k in d for k in ["netflix", "subscription", "prime", "spotify", "inox", "pvr", "bookmyshow"]):
         return "entertainment subscription"
     elif any(k in d for k in ["atm", "withdrawal", "cash", "wdl"]):
         return "cash withdrawal"
-    elif any(k in d for k in ["mutual", "sip", "saving", "rd", "fd", "zerodha", "emi"]):
+    elif any(k in d for k in ["mutual", "sip", "saving", "rd", "fd", "zerodha", "emi", "nippon"]):
         return "investment or savings"
     else:
         return "shopping"
