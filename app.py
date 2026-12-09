@@ -12,6 +12,9 @@ st.set_page_config(page_title="Bank Statement Analyser", page_icon="🏦", layou
 st.title("🏦 Bank Statement Analyser: Scanned Passbooks to Structured Data")
 st.write("Extract transactions via OCR + Regex, classify into 8 spending categories, detect recurring payments, and generate AI savings advice.")
 
+# Top Language Selector (Visible Immediately at the Top)
+selected_lang = st.radio("🌐 Select Voice & Assistant Language:", ["English", "తెలుగు (Telugu)", "हिन्दी (Hindi)"], horizontal=True)
+
 @st.cache_resource
 def load_ocr():
     return RapidOCR()
@@ -141,6 +144,9 @@ if uploaded_img is not None:
     st.image(image, caption="Uploaded Passbook Scan", width=400)
     
     if st.button("🔍 Extract Real Text & Analyse Spending"):
+        st.session_state["analysed"] = True
+
+    if st.session_state.get("analysed", False):
         with st.spinner("Extracting transactions..."):
             raw_lines, extracted_lines = extract_transactions_from_image(image)
             
@@ -166,47 +172,42 @@ if uploaded_img is not None:
                 cr_count = len(df[df["type"] == "CR"])
                 dr_count = len(df[df["type"] == "DR"])
                 
-                st.subheader(f"1️⃣ Extracted Transactions Table ({cr_count} CR + {dr_count} DR)")
-                st.dataframe(df, use_container_width=True)
-                
                 inc = df[df["type"] == "CR"]["amount"].sum()
                 spd = df[df["type"] == "DR"]["amount"].sum()
                 sr = ((inc - spd) / inc * 100) if inc > 0 else 0.0
                 
-                c1, c2, c3 = st.columns(3)
-                c1.metric("Income", f"₹{inc:,.2f}")
-                c2.metric("Spend", f"₹{spd:,.2f}")
-                c3.metric("Savings Rate", f"{sr:.1f}%")
-                
-                if inc > 0 and sr < 20.0:
-                    st.error(f"🚨 **Critical Savings Alert:** Your savings rate is only **{sr:.1f}%**. Cut down unnecessary expenses to save at least 20% of your income!")
-                elif inc > 0 and sr < 35.0:
-                    st.warning(f"⚠️ **Savings Alert:** Your savings rate is **{sr:.1f}%**. Reducing repeat discretionary orders can boost your savings above **35%**.")
-                
-                st.subheader("2️⃣ Spend by Category")
                 debits = df[df["type"] == "DR"].copy()
-                if not debits.empty:
-                    exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False)
-                    col_t, col_c = st.columns([1, 1.3])
-                    with col_t:
-                        st.dataframe(exp_cat.reset_index().rename(columns={"category": "Category", "amount": "Total (₹)"}), use_container_width=True)
-                    with col_c:
-                        st.bar_chart(exp_cat)
-                        
-                    if inc > 0 and (exp_cat.iloc[0] / inc) > 0.25:
-                        st.warning(f"⚠️ **High-Spend Alert:** Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**), which is **{exp_cat.iloc[0]/inc*100:.1f}%** of your monthly income!")
-                        
-                    debits["merchant_key"] = debits["desc"].apply(lambda x: "-".join(x.split("-")[:2]) if "-" in x else x[:15])
-                    rec = debits.groupby("merchant_key").agg(count=("amount", "count"), total_spent=("amount", "sum"))
-                    rec = rec[rec["count"] > 1]
-                    st.subheader("3️⃣ Detected Recurring Payments")
-                    st.dataframe(rec.reset_index().rename(columns={"merchant_key": "Merchant / Bill", "count": "Frequency", "total_spent": "Total (₹)"}), use_container_width=True)
-                    
-                    st.subheader("4️⃣ Personal Finance Assistant Advice (Flan-T5 Logic)")
-                    st.success(
-                        f"**Savings Summary:** Your net savings rate is **{sr:.1f}%** (₹{inc - spd:,.2f} saved out of ₹{inc:,.2f} income). "
-                        f"Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**). "
-                        f"Reducing repeat discretionary orders and automating your **investment or savings** SIP can boost your monthly savings rate above 35%."
-                    )
-                    
-                    # 3-Language Voice Summary Buttons (English, Telugu, Hindi)
+                exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False) if not debits.empty else pd.Series(dtype=float)
+                top_c = exp_cat.index[0] if not exp_cat.empty else "none"
+                top_a = int(exp_cat.iloc[0]) if not exp_cat.empty else 0
+                
+                saved_amt = int(inc - spd)
+                inc_amt = int(inc)
+                spd_amt = int(spd)
+                
+                if "తెలుగు" in selected_lang:
+                    lang_code = "te-IN"
+                    voice_summary = f"మీ మొత్తం ఆదాయం {inc_amt} రూపాయలు, ఖర్చు {spd_amt} రూపాయలు. ఖర్చులు పోగా {saved_amt} రూపాయలు, అంటే {sr:.1f} శాతం పొదుపు చేశారు. మీ అతిపెద్ద ఖర్చు {top_c} పై {top_a} రూపాయలు."
+                elif "हिन्दी" in selected_lang:
+                    lang_code = "hi-IN"
+                    voice_summary = f"आपकी कुल आय {inc_amt} रुपये और खर्च {spd_amt} रुपये है। कुल बचत {saved_amt} रुपये यानी {sr:.1f} प्रतिशत है। आपका सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
+                else:
+                    lang_code = "en-IN"
+                    voice_summary = f"Your total income is {inc_amt} rupees and spend is {spd_amt} rupees. You saved {saved_amt} rupees, a {sr:.1f} percent savings rate. Your highest expense is {top_c} at {top_a} rupees."
+
+                st.subheader("🎙️ Voice Assistant (Speak & Listen)")
+                components.html(
+                    f"""
+                    <div style="background:#F1F5F9; padding:12px; border-radius:10px; font-family:sans-serif;">
+                        <button onclick="speakText(`{voice_summary}`)" style="background:#1E3A8A; color:white; border:none; padding:9px 15px; border-radius:8px; cursor:pointer; font-size:14px;">
+                            🔊 Listen Summary ({selected_lang.split()[0]})
+                        </button>
+                        <button onclick="startMic()" style="background:#0F766E; color:white; border:none; padding:9px 15px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
+                            🎙️ Ask Question by Voice
+                        </button>
+                        <button onclick="window.speechSynthesis.cancel()" style="background:#E2E8F0; color:#111827; border:none; padding:9px 12px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
+                            ⏹️ Stop
+                        </button>
+                        <p id="micStatus" style="margin:8px 0 0 0; font-size:13px; color:#334155;"></p>
+                    </div>
+                    <script>
