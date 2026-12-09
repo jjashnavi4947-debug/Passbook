@@ -203,6 +203,4 @@ if uploaded_img is not None:
                     st.dataframe(rec.rename(columns={"merchant_key": "Merchant / Bill", "count": "Frequency", "total_spent": "Total (₹)"}), use_container_width=True)
                     
                     st.subheader("4️⃣ Personal Finance Assistant Advice (Flan-T5 Logic)")
-                    st.success(
-                        f"**Savings Summary:** Your net savings rate is **{sr:.1f}%** (₹{inc - spd:,.2f} saved out of ₹{inc:,.2f} income). "
-                        f"Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**). "
+                    st.success(f"**Savings Summary:** Your net savings rate is **{sr:.1f}%** (₹{inc - spd:,.2f} saved out of ₹{inc:,.2f} income). Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**). Reducing repeat discretionary orders and automating your **investment or savings** SIP can boost your monthly savings rate above 35%.")
