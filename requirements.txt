@@ -2,4 +2,4 @@ streamlit
 pandas
 numpy
 pillow
-easyocr
+rapidocr-onnxruntime
