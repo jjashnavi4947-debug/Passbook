@@ -18,7 +18,6 @@ def load_ocr():
 ocr_engine = load_ocr()
 
 def preprocess_for_ocr(pil_img):
-    # Downscale large images immediately to save RAM and make OCR ultra-fast
     w, h = pil_img.size
     if max(w, h) > 1000:
         scale = 1000 / max(w, h)
@@ -53,6 +52,9 @@ def group_ocr_by_rows(ocr_results, y_tolerance=18):
     return rows
 
 def clean_and_parse_row(line):
+    # Ignore header/footer lines like "Period: 12/03/2026 to 28/04/2026"
+    if any(h in line.upper() for h in ["PERIOD", "STATEMENT", "PASSBOOK", "A/C", "ACCOUNT", "BRANCH", "OPENING", "CLOSING", "PARTICULARS"]):
+        return None
     dt_m = re.search(r'(\d{2})[/.\-1](\d{2})[/.\-1](\d{4})', line)
     if not dt_m:
         return None
