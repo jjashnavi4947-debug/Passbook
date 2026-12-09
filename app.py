@@ -196,11 +196,11 @@ if uploaded_img is not None:
                         st.warning(f"⚠️ **High-Spend Alert:** Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**), which is **{exp_cat.iloc[0]/inc*100:.1f}%** of your monthly income!")
                         
                     debits["merchant_key"] = debits["desc"].apply(lambda x: "-".join(x.split("-")[:2]) if "-" in x else x[:15])
-                    rec_all = debits.groupby("merchant_key", as_index=False).agg(count=("amount", "count"), total_spent=("amount", "sum"))
-                    is_recurring_bill = rec_all["merchant_key"].str.lower().str.contains("rent|sip|bill|subscription|prime|netflix|spotify|emi|membership|broadband|electricity")
-                    rec = rec_all[(rec_all["count"] > 1) | is_recurring_bill]
+                    is_recurring_bill = debits["desc"].str.lower().str.contains("rent|sip|bill|subscription|prime|netflix|spotify|emi|membership|broadband|electricity")
+                    rec_from_bills = debits[is_recurring_bill].groupby("merchant_key", as_index=False).agg(count=("amount", "count"), total_spent=("amount", "sum"))
+                    rec_from_repeat = debits.groupby("merchant_key", as_index=False).agg(count=("amount", "count"), total_spent=("amount", "sum"))
+                    rec = pd.concat([rec_from_repeat[rec_from_repeat["count"] > 1], rec_from_bills]).drop_duplicates(subset=["merchant_key"])
                     st.subheader("3️⃣ Detected Recurring Payments")
                     st.dataframe(rec.rename(columns={"merchant_key": "Merchant / Bill", "count": "Frequency", "total_spent": "Total (₹)"}), use_container_width=True)
                     
                     st.subheader("4️⃣ Personal Finance Assistant Advice (Flan-T5 Logic)")
-                    st.success(f"**Savings Summary:** Your net savings rate is **{sr:.1f}%** (₹{inc - spd:,.2f} saved out of ₹{inc:,.2f} income). Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**). Reducing repeat discretionary orders and automating your **investment or savings** SIP can boost your monthly savings rate above 35%.")
