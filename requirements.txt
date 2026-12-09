@@ -5,3 +5,4 @@ pillow
 opencv-python-headless
 rapidocr-onnxruntime
 gTTS
+SpeechRecognition
