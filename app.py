@@ -12,7 +12,6 @@ st.set_page_config(page_title="Bank Statement Analyser", page_icon="🏦", layou
 st.title("🏦 Bank Statement Analyser: Scanned Passbooks to Structured Data")
 st.write("Extract transactions via OCR + Regex, classify into 8 spending categories, detect recurring payments, and generate AI savings advice.")
 
-# Top Language Selector (Visible Immediately at the Top)
 selected_lang = st.radio("🌐 Select Voice & Assistant Language:", ["English", "తెలుగు (Telugu)", "हिन्दी (Hindi)"], horizontal=True)
 
 @st.cache_resource
@@ -196,18 +195,21 @@ if uploaded_img is not None:
                     voice_summary = f"Your total income is {inc_amt} rupees and spend is {spd_amt} rupees. You saved {saved_amt} rupees, a {sr:.1f} percent savings rate. Your highest expense is {top_c} at {top_a} rupees."
 
                 st.subheader("🎙️ Voice Assistant (Speak & Listen)")
-                components.html(
-                    f"""
-                    <div style="background:#F1F5F9; padding:12px; border-radius:10px; font-family:sans-serif;">
-                        <button onclick="speakText(`{voice_summary}`)" style="background:#1E3A8A; color:white; border:none; padding:9px 15px; border-radius:8px; cursor:pointer; font-size:14px;">
-                            🔊 Listen Summary ({selected_lang.split()[0]})
-                        </button>
-                        <button onclick="startMic()" style="background:#0F766E; color:white; border:none; padding:9px 15px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
-                            🎙️ Ask Question by Voice
-                        </button>
-                        <button onclick="window.speechSynthesis.cancel()" style="background:#E2E8F0; color:#111827; border:none; padding:9px 12px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
-                            ⏹️ Stop
-                        </button>
-                        <p id="micStatus" style="margin:8px 0 0 0; font-size:13px; color:#334155;"></p>
-                    </div>
-                    <script>
+                html_widget = """
+                <div style="background:#F1F5F9; padding:12px; border-radius:10px; font-family:sans-serif;">
+                    <button onclick="speakText()" style="background:#1E3A8A; color:white; border:none; padding:9px 15px; border-radius:8px; cursor:pointer; font-size:14px;">
+                        🔊 Listen Summary (LANG_NAME)
+                    </button>
+                    <button onclick="startMic()" style="background:#0F766E; color:white; border:none; padding:9px 15px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
+                        🎙️ Ask Question by Voice
+                    </button>
+                    <button onclick="window.speechSynthesis.cancel()" style="background:#E2E8F0; color:#111827; border:none; padding:9px 12px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
+                        ⏹️ Stop
+                    </button>
+                    <p id="micStatus" style="margin:8px 0 0 0; font-size:13px; color:#334155;"></p>
+                </div>
+                <script>
+                    const summaryTxt = "SUMMARY_TXT";
+                    const langCode = "LANG_CODE";
+                    function speakText() {
+                        window.speechSynthesis.cancel();
