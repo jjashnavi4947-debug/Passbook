@@ -1,8 +1,9 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-import easyocr
+from rapidocr_onnxruntime import RapidOCR
 import re
+import gc
 from PIL import Image, ImageOps
 
 st.set_page_config(page_title="Bank Statement Analyser", page_icon="🏦", layout="centered")
@@ -12,24 +13,26 @@ st.write("Extract transactions via OCR + Regex, classify into 8 spending categor
 
 @st.cache_resource
 def load_ocr():
-    return easyocr.Reader(["en"], gpu=False)
+    return RapidOCR()
 
-reader = load_ocr()
+ocr_engine = load_ocr()
 
 def preprocess_for_ocr(pil_img):
+    # Downscale large images immediately to save RAM and make OCR ultra-fast
+    w, h = pil_img.size
+    if max(w, h) > 1000:
+        scale = 1000 / max(w, h)
+        pil_img = pil_img.resize((int(w * scale), int(h * scale)), Image.Resampling.BILINEAR)
     gray = ImageOps.grayscale(pil_img)
     enhanced = ImageOps.autocontrast(gray)
-    w, h = enhanced.size
-    if w > 1200:
-        scale = 1200 / w
-        enhanced = enhanced.resize((1200, int(h * scale)), Image.Resampling.LANCZOS)
-    elif w < 900:
-        enhanced = enhanced.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
     return np.array(enhanced)
 
-def group_ocr_by_rows(ocr_results, y_tolerance=24):
+def group_ocr_by_rows(ocr_results, y_tolerance=18):
+    if not ocr_results:
+        return []
     items = []
-    for bbox, text, _ in ocr_results:
+    for item in ocr_results:
+        bbox, text = item[0], item[1]
         y_center = (bbox[0][1] + bbox[2][1]) / 2.0
         x_left = bbox[0][0]
         items.append((y_center, x_left, text))
@@ -92,9 +95,11 @@ def clean_and_parse_row(line):
 
 def extract_transactions_from_image(pil_img):
     processed = preprocess_for_ocr(pil_img)
-    raw_ocr = reader.readtext(processed, detail=1)
-    lines = group_ocr_by_rows(raw_ocr, y_tolerance=24)
+    raw_ocr, _ = ocr_engine(processed)
+    del processed
+    gc.collect()
     
+    lines = group_ocr_by_rows(raw_ocr, y_tolerance=18)
     parsed = []
     for line in lines:
         row = clean_and_parse_row(line)
@@ -134,7 +139,7 @@ if uploaded_img is not None:
     st.image(image, caption="Uploaded Passbook Scan", width=400)
     
     if st.button("🔍 Extract Real Text & Analyse Spending"):
-        with st.spinner("Running OCR + Regex table extraction..."):
+        with st.spinner("Extracting transactions..."):
             raw_lines, extracted_lines = extract_transactions_from_image(image)
             
             with st.expander("📄 Raw OCR Extracted Text (Account Numbers Masked)"):
