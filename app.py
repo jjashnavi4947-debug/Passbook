@@ -26,13 +26,20 @@ def preprocess_for_ocr(pil_img):
         scale = 1000 / max(w, h)
         pil_img = pil_img.resize((int(w * scale), int(h * scale)), Image.Resampling.BILINEAR)
     gray = ImageOps.grayscale(pil_img)
-    return np.array(ImageOps.autocontrast(gray))
+    enhanced = ImageOps.autocontrast(gray)
+    return np.array(enhanced)
 
 def group_ocr_by_rows(ocr_results, y_tolerance=18):
     if not ocr_results:
         return []
-    items = [((item[0][0][1] + item[0][2][1]) / 2.0, item[0][0][0], item[1]) for item in ocr_results]
+    items = []
+    for item in ocr_results:
+        bbox, text = item[0], item[1]
+        y_center = (bbox[0][1] + bbox[2][1]) / 2.0
+        x_left = bbox[0][0]
+        items.append((y_center, x_left, text))
     items.sort(key=lambda x: x[0])
+    
     rows, current_row, last_y = [], [], None
     for y, x, text in items:
         if last_y is None or abs(y - last_y) <= y_tolerance:
@@ -55,13 +62,20 @@ def clean_and_parse_row(line):
         return None
     dt = f"{dt_m.group(1)}/{dt_m.group(2)}/{dt_m.group(3)}"
     rest = line[dt_m.end():].strip()
+    
     rest_clean = re.sub(r'(\d)\s*,\s*(\d)', r'\1\2', rest)
     rest_clean = re.sub(r'(\d)\s*[.,]+\s*(\d{2})\b', r'\1.\2', rest_clean)
+    
     decimal_matches = list(re.finditer(r'(?<!\d)(\d+\.\d{2})(?!\d)', rest_clean))
+    
     if len(decimal_matches) >= 2:
-        amt, bal, desc_end = float(decimal_matches[-2].group(1)), float(decimal_matches[-1].group(1)), decimal_matches[-2].start()
+        amt = float(decimal_matches[-2].group(1))
+        bal = float(decimal_matches[-1].group(1))
+        desc_end = decimal_matches[-2].start()
     elif len(decimal_matches) == 1:
-        amt, bal, desc_end = float(decimal_matches[0].group(1)), 0.0, decimal_matches[0].start()
+        amt = float(decimal_matches[0].group(1))
+        bal = 0.0
+        desc_end = decimal_matches[0].start()
     else:
         num_matches = list(re.finditer(r'(?<!\d)(\d{2,7})(?!\d)', rest_clean))
         if not num_matches:
@@ -69,73 +83,100 @@ def clean_and_parse_row(line):
         amt = float(num_matches[-2].group(1)) if len(num_matches) >= 2 else float(num_matches[0].group(1))
         bal = float(num_matches[-1].group(1)) if len(num_matches) >= 2 else 0.0
         desc_end = num_matches[-2].start() if len(num_matches) >= 2 else num_matches[0].start()
+        
     upper_words = re.findall(r'\b[A-Z]+\b', rest_clean.upper())
-    t_type = "CR" if any(w in ["CR", "CREDIT", "SALARY", "DEPOSIT", "INVOICE", "REFUND", "INTEREST", "CASHBACK", "DIVIDEND", "BONUS"] for w in upper_words) else "DR"
-    desc = re.sub(r'\b(CR|DR)\b', '', rest_clean[:desc_end] if desc_end > 0 else rest_clean, flags=re.I).strip(" -|:,.")
-    return (dt, desc if len(desc) >= 3 else "BANK-TRANSACTION", t_type, amt, bal)
+    if any(w in ["CR", "CREDIT", "SALARY", "DEPOSIT", "INVOICE", "REFUND", "INTEREST", "CASHBACK", "DIVIDEND", "BONUS"] for w in upper_words):
+        t_type = "CR"
+    else:
+        t_type = "DR"
+        
+    desc = rest_clean[:desc_end] if desc_end > 0 else rest_clean
+    desc = re.sub(r'\b(CR|DR)\b', '', desc, flags=re.I).strip(" -|:,.")
+    if len(desc) < 3:
+        desc = "BANK-TRANSACTION"
+        
+    return (dt, desc, t_type, amt, bal)
 
 def extract_transactions_from_image(pil_img):
     processed = preprocess_for_ocr(pil_img)
     raw_ocr, _ = ocr_engine(processed)
     del processed
     gc.collect()
+    
     lines = group_ocr_by_rows(raw_ocr, y_tolerance=18)
-    return [r for line in lines if (r := clean_and_parse_row(line))]
+    parsed = []
+    for line in lines:
+        row = clean_and_parse_row(line)
+        if row:
+            parsed.append(row)
+    return lines, parsed
+
+def mask_account_numbers(text):
+    masked = re.sub(r'(\b\d{4}[\s-]?\d{4}[\s-]?)(\d{4}\b)', r'XXXX-XXXX-\2', text)
+    return re.sub(r'\b\d{6,12}(\d{4})\b', r'XXXX-\1', masked)
 
 def classify_category(desc, t_type):
     if t_type == "CR":
         return "salary"
     d = desc.lower()
-    if "rent" in d: return "rent"
-    if any(k in d for k in ["grocery", "bigbasket", "mart", "super", "dmart", "ratnadeep", "more", "blinkit", "zepto"]): return "groceries"
-    if any(k in d for k in ["electricity", "utility", "bill", "water", "gas", "broadband", "power", "apcpdcl", "excnet", "jiofiber"]): return "electricity or utility bill"
-    if any(k in d for k in ["swiggy", "zomato", "uber", "food", "restaurant", "dining", "sweet", "coffee", "minerva", "dominos"]): return "food delivery or dining out"
-    if any(k in d for k in ["netflix", "subscription", "prime", "spotify", "inox", "pvr", "bookmyshow"]): return "entertainment subscription"
-    if any(k in d for k in ["atm", "withdrawal", "cash", "wdl"]): return "cash withdrawal"
-    if any(k in d for k in ["mutual", "sip", "saving", "rd", "fd", "zerodha", "emi", "nippon"]): return "investment or savings"
-    return "shopping"
+    if "rent" in d:
+        return "rent"
+    elif any(k in d for k in ["grocery", "bigbasket", "mart", "super", "dmart", "ratnadeep", "more", "blinkit", "zepto"]):
+        return "groceries"
+    elif any(k in d for k in ["electricity", "utility", "bill", "water", "gas", "broadband", "power", "apcpdcl", "excnet", "jiofiber"]):
+        return "electricity or utility bill"
+    elif any(k in d for k in ["swiggy", "zomato", "uber", "food", "restaurant", "dining", "sweet", "coffee", "minerva", "dominos"]):
+        return "food delivery or dining out"
+    elif any(k in d for k in ["netflix", "subscription", "prime", "spotify", "inox", "pvr", "bookmyshow"]):
+        return "entertainment subscription"
+    elif any(k in d for k in ["atm", "withdrawal", "cash", "wdl"]):
+        return "cash withdrawal"
+    elif any(k in d for k in ["mutual", "sip", "saving", "rd", "fd", "zerodha", "emi", "nippon"]):
+        return "investment or savings"
+    else:
+        return "shopping"
 
-def render_voice_box(summary_txt, inc_val, spd_val, sav_val, top_c, top_a, lang_code, lang_name):
+def render_voice_assistant(summary_txt, inc_v, spd_v, sav_v, top_c, top_a, lang_code, lang_label):
     s_clean = summary_txt.replace('"', '').replace("'", "").replace("\n", " ")
     html = f"""
-    <div style="background:#F8FAFC; border:1px solid #CBD5E1; padding:12px; border-radius:10px; font-family:sans-serif;">
-        <button onclick="speakMsg('{s_clean}')" style="background:#1E3A8A; color:white; border:none; padding:9px 15px; border-radius:8px; cursor:pointer; font-size:14px;">
-            🔊 Listen Summary ({lang_name})
+    <div style="background:#F8FAFC; border:1px solid #CBD5E1; padding:12px; border-radius:10px; font-family:sans-serif; margin-top:8px;">
+        <button onclick="speakNow('{s_clean}')" style="background:#1E3A8A; color:white; border:none; padding:9px 15px; border-radius:8px; cursor:pointer; font-size:14px;">
+            🔊 Listen Summary ({lang_label})
         </button>
-        <button onclick="startVoiceAsk()" style="background:#0F766E; color:white; border:none; padding:9px 15px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
+        <button onclick="askVoice()" style="background:#0F766E; color:white; border:none; padding:9px 15px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
             🎙️ Ask Question by Voice
         </button>
         <button onclick="window.speechSynthesis.cancel()" style="background:#E2E8F0; color:#111827; border:none; padding:9px 12px; border-radius:8px; cursor:pointer; font-size:14px; margin-left:6px;">
             ⏹️ Stop
         </button>
-        <div id="voiceOut" style="margin-top:8px; font-size:14px; color:#0F172A; font-weight:500;"></div>
+        <div id="qaBox" style="margin-top:8px; font-size:14px; color:#0F172A; font-weight:500;"></div>
     </div>
     <script>
-        function speakMsg(txt) {{
+        function speakNow(txt) {{
             window.speechSynthesis.cancel();
             const u = new SpeechSynthesisUtterance(txt);
             u.lang = "{lang_code}";
             u.rate = 0.95;
             window.speechSynthesis.speak(u);
         }}
-        function startVoiceAsk() {{
+        function askVoice() {{
             const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-            const out = document.getElementById("voiceOut");
+            const box = document.getElementById("qaBox");
             if (!SR) {{
-                out.innerText = "⚠️ Use Chrome or Edge browser for Voice Mic.";
+                box.innerText = "⚠️ Use Chrome or Edge browser for Voice Mic.";
                 return;
             }}
             const rec = new SR();
             rec.lang = "{lang_code}";
-            out.innerText = "🎙️ Listening... Speak now (ask about income, spend, savings, or top expense)...";
+            box.innerText = "🎙️ Listening... Ask about income, spend, savings, or top expense.";
             rec.onresult = function(e) {{
                 const q = e.results[0][0].transcript;
                 const ans = "{s_clean}";
-                out.innerHTML = "🗣️ <b>You asked:</b> " + q + "<br>🤖 <b>Answer:</b> " + ans;
-                speakMsg(ans);
+                box.innerHTML = "🗣️ <b>You asked:</b> " + q + "<br>🤖 <b>Answer:</b> " + ans;
+                speakNow(ans);
             }};
             rec.onerror = function() {{
-                out.innerText = "⚠️ Could not hear clearly. Click Ask Question by Voice and try again.";
+                box.innerText = "⚠️ Could not hear clearly. Click Ask Question by Voice and speak again.";
             }};
             rec.start();
         }}
@@ -147,45 +188,46 @@ uploaded_img = st.file_uploader("Upload Scanned Passbook Transaction Page (JPG/P
 
 if uploaded_img is not None:
     image = Image.open(uploaded_img).convert("RGB")
-    st.image(image, caption="Uploaded Passbook Scan", width=350)
+    st.image(image, caption="Uploaded Passbook Scan", width=400)
     
     if st.button("🔍 Extract Real Text & Analyse Spending") or st.session_state.get("last_file") != uploaded_img.name:
         with st.spinner("Extracting transactions..."):
-            st.session_state["extracted_lines"] = extract_transactions_from_image(image)
+            raw_lines, extracted_lines = extract_transactions_from_image(image)
+            st.session_state["raw_lines"] = raw_lines
+            st.session_state["extracted_lines"] = extracted_lines
             st.session_state["last_file"] = uploaded_img.name
 
+    raw_lines = st.session_state.get("raw_lines", [])
     extracted_lines = st.session_state.get("extracted_lines", [])
-
+    
+    with st.expander("📄 Raw OCR Extracted Text (Account Numbers Masked)"):
+        for line in raw_lines:
+            st.text(mask_account_numbers(line))
+            
     if not extracted_lines:
         st.warning("⚠️ Could not detect transaction rows clearly. Please upload a clear passbook scan.")
     else:
-        df = pd.DataFrame([{"date": dt, "desc": desc, "type": t, "amount": amt, "balance": bal, "category": classify_category(desc, t)} for dt, desc, t, amt, bal in extracted_lines])
+        rows = []
+        for dt, desc, t_type, amt, bal in extracted_lines:
+            rows.append({
+                "date": dt,
+                "desc": desc,
+                "type": t_type,
+                "amount": amt,
+                "balance": bal,
+                "category": classify_category(desc, t_type)
+            })
+            
+        df = pd.DataFrame(rows)
+        cr_count = len(df[df["type"] == "CR"])
+        dr_count = len(df[df["type"] == "DR"])
+        
+        st.subheader(f"1️⃣ Extracted Transactions Table ({cr_count} CR + {dr_count} DR)")
+        st.dataframe(df, use_container_width=True)
+        
         inc = df[df["type"] == "CR"]["amount"].sum()
         spd = df[df["type"] == "DR"]["amount"].sum()
-        sav = inc - spd
-        sr = (sav / inc * 100) if inc > 0 else 0.0
+        sr = ((inc - spd) / inc * 100) if inc > 0 else 0.0
         
-        debits = df[df["type"] == "DR"].copy()
-        exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False)
-        top_c = exp_cat.index[0] if len(exp_cat) > 0 else "none"
-        top_a = int(exp_cat.iloc[0]) if len(exp_cat) > 0 else 0
-
-        # 1. Voice Summary & Voice Question Box (Works in all browsers without crashing)
-        st.subheader("🎙️ Voice Summary & Interactive Q&A")
-        if "తెలుగు" in selected_lang:
-            rec_lang, l_name = "te-IN", "తెలుగు"
-            summary_msg = f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు, ఖర్చు {int(spd)} రూపాయలు. పొదుపు {int(sav)} రూపాయలు. అతిపెద్ద ఖర్చు {top_c} పై {top_a} రూపాయలు."
-        elif "हिन्दी" in selected_lang:
-            rec_lang, l_name = "hi-IN", "हिन्दी"
-            summary_msg = f"आपकी कुल आय {int(inc)} रुपये और खर्च {int(spd)} रुपये है। कुल बचत {int(sav)} रुपये है। सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
-        else:
-            rec_lang, l_name = "en-IN", "English"
-            summary_msg = f"Your total income is {int(inc)} rupees and spend is {int(spd)} rupees. You saved {int(sav)} rupees. Top expense is {top_c} at {top_a} rupees."
-
-        st.success(summary_msg)
-        render_voice_box(summary_msg, int(inc), int(spd), int(sav), top_c, top_a, rec_lang, l_name)
-
-        # 2. Income, Spend, Savings Metrics & Alerts
         c1, c2, c3 = st.columns(3)
         c1.metric("Income", f"₹{inc:,.2f}")
-        c2.metric("Spend", f"₹{spd:,.2f}")
