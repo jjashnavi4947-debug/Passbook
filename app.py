@@ -2,6 +2,9 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 from rapidocr_onnxruntime import RapidOCR
+from gtts import gTTS
+import speech_recognition as sr
+import io
 import re
 import gc
 from PIL import Image, ImageOps
@@ -10,6 +13,18 @@ st.set_page_config(page_title="Bank Statement Analyser", page_icon="🏦", layou
 
 st.title("🏦 Bank Statement Analyser: Scanned Passbooks to Structured Data")
 st.write("Extract transactions via OCR + Regex, classify into 8 spending categories, detect recurring payments, and generate AI savings advice.")
+
+if "rid" not in st.session_state:
+    st.session_state.rid = 0
+
+def reset_all():
+    st.session_state.rid += 1
+
+LANGS = {
+    "English": ("en", "en-IN"),
+    "Telugu": ("te", "te-IN"),
+    "Hindi": ("hi", "hi-IN")
+}
 
 @st.cache_resource
 def load_ocr():
@@ -52,7 +67,6 @@ def group_ocr_by_rows(ocr_results, y_tolerance=18):
     return rows
 
 def clean_and_parse_row(line):
-    # Ignore header/footer lines like "Period: 12/03/2026 to 28/04/2026"
     if any(h in line.upper() for h in ["PERIOD", "STATEMENT", "PASSBOOK", "A/C", "ACCOUNT", "BRANCH", "OPENING", "CLOSING", "PARTICULARS"]):
         return None
     dt_m = re.search(r'(\d{2})[/.\-1](\d{2})[/.\-1](\d{4})', line)
@@ -134,77 +148,69 @@ def classify_category(desc, t_type):
     else:
         return "shopping"
 
+def speak(txt, code):
+    fp = io.BytesIO()
+    gTTS(text=txt, lang=code).write_to_fp(fp)
+    st.audio(fp.getvalue(), format="audio/mp3")
+
+def get_finance_reply(q_raw, inc, spd, sav, sr, top_c, top_a, rec_count, code):
+    q = q_raw.lower()
+    if any(w in q for w in ["income", "salary", "credit", "ఆదాయం", "జీతం", "జమ", "आय", "सैलरी"]):
+        if code == "te": return f"ఈ స్టేట్‌మెంట్‌లో మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు."
+        if code == "hi": return f"इस स्टेटमेंट में आपकी कुल आय {int(inc)} रुपये है।"
+        return f"Your total income in this statement is {int(inc)} rupees."
+    if any(w in q for w in ["spend", "expense", "spent", "ఖర్చు", "వ్యయం", "खर्च"]):
+        if code == "te": return f"మీ మొత్తం ఖర్చు {int(spd)} రూపాయలు. ఇందులో అతిపెద్ద ఖర్చు {top_c} పై {int(top_a)} రూపాయలు."
+        if code == "hi": return f"आपका कुल खर्च {int(spd)} रुपये है, जिसमें सबसे बड़ा खर्च {top_c} पर {int(top_a)} रुपये है।"
+        return f"Your total spend is {int(spd)} rupees, and your highest expense is {top_c} at {int(top_a)} rupees."
+    if any(w in q for w in ["save", "saving", "rate", "పొదుపు", "మిగిలిన", "बचत"]):
+        if code == "te": return f"మీరు ఖర్చులు పోగా {int(sav)} రూపాయలు, అంటే {sr:.1f} శాతం పొదుపు చేశారు."
+        if code == "hi": return f"आपने खर्च के बाद {int(sav)} रुपये यानी {sr:.1f} प्रतिशत की बचत की है।"
+        return f"You saved {int(sav)} rupees, which is a {sr:.1f} percent savings rate."
+    if any(w in q for w in ["top", "highest", "rent", "అతిపెద్ద", "ఎక్కువ", "सबसे बड़ा", "ज्यादा"]):
+        if code == "te": return f"మీ అతిపెద్ద ఖర్చు {top_c} కేటగిరీపై {int(top_a)} రూపాయలు."
+        if code == "hi": return f"आपका सबसे बड़ा खर्च {top_c} श्रेणी पर {int(top_a)} रुपये है।"
+        return f"Your top expense category is {top_c} with {int(top_a)} rupees spent."
+    if any(w in q for w in ["recurring", "repeat", "రిపీట్", "రికరింగ్", "बार-बार"]):
+        if code == "te": return f"ఈ స్టేట్‌మెంట్‌లో {rec_count} రిపీటెడ్ పేమెంట్లు గుర్తించబడ్డాయి."
+        if code == "hi": return f"इस स्टेटमेंट में {rec_count} बार-बार होने वाले भुगतान पाए गए हैं।"
+        return f"There are {rec_count} recurring or repeated payments detected in this statement."
+    if code == "te":
+        return f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు, ఖర్చు {int(spd)} రూపాయలు, పొదుపు {int(sav)} రూపాయలు ({sr:.1f} శాతం). అతిపెద్ద ఖర్చు {top_c} పై {int(top_a)} రూపాయలు."
+    if code == "hi":
+        return f"आपकी कुल आय {int(inc)} रुपये, खर्च {int(spd)} रुपये, और बचत {int(sav)} रुपये ({sr:.1f} प्रतिशत) है। सबसे बड़ा खर्च {top_c} पर {int(top_a)} रुपये है।"
+    return f"Your total income is {int(inc)} rupees, spend is {int(spd)} rupees, and net savings is {int(sav)} rupees ({sr:.1f} percent). Your top expense is {top_c} at {int(top_a)} rupees."
+
 uploaded_img = st.file_uploader("Upload Scanned Passbook Transaction Page (JPG/PNG)", type=["jpg", "jpeg", "png"])
+code, locale = LANGS[st.radio("Select Language:", list(LANGS.keys()), horizontal=True)]
 
 if uploaded_img is not None:
     image = Image.open(uploaded_img).convert("RGB")
     st.image(image, caption="Uploaded Passbook Scan", width=400)
     
-    if st.button("🔍 Extract Real Text & Analyse Spending"):
+    if st.button("🔍 Extract Real Text & Analyse Spending") or st.session_state.get("last_file") != uploaded_img.name:
         with st.spinner("Extracting transactions..."):
             raw_lines, extracted_lines = extract_transactions_from_image(image)
+            st.session_state["raw_lines"] = raw_lines
+            st.session_state["extracted_lines"] = extracted_lines
+            st.session_state["last_file"] = uploaded_img.name
+
+    raw_lines = st.session_state.get("raw_lines", [])
+    extracted_lines = st.session_state.get("extracted_lines", [])
+    
+    with st.expander("📄 Raw OCR Extracted Text (Account Numbers Masked)"):
+        for line in raw_lines:
+            st.text(mask_account_numbers(line))
             
-            with st.expander("📄 Raw OCR Extracted Text (Account Numbers Masked)"):
-                for line in raw_lines:
-                    st.text(mask_account_numbers(line))
-                    
-            if not extracted_lines:
-                st.warning("⚠️ Could not detect transaction rows clearly. Please upload a clear passbook scan.")
-            else:
-                rows = []
-                for dt, desc, t_type, amt, bal in extracted_lines:
-                    rows.append({
-                        "date": dt,
-                        "desc": desc,
-                        "type": t_type,
-                        "amount": amt,
-                        "balance": bal,
-                        "category": classify_category(desc, t_type)
-                    })
-                    
-                df = pd.DataFrame(rows)
-                cr_count = len(df[df["type"] == "CR"])
-                dr_count = len(df[df["type"] == "DR"])
-                
-                st.subheader(f"1️⃣ Extracted Transactions Table ({cr_count} CR + {dr_count} DR)")
-                st.dataframe(df, use_container_width=True)
-                
-                inc = df[df["type"] == "CR"]["amount"].sum()
-                spd = df[df["type"] == "DR"]["amount"].sum()
-                sr = ((inc - spd) / inc * 100) if inc > 0 else 0.0
-                
-                c1, c2, c3 = st.columns(3)
-                c1.metric("Income", f"₹{inc:,.2f}")
-                c2.metric("Spend", f"₹{spd:,.2f}")
-                c3.metric("Savings Rate", f"{sr:.1f}%")
-                
-                if inc > 0 and sr < 20.0:
-                    st.error(f"🚨 **Critical Savings Alert:** Your savings rate is only **{sr:.1f}%**. Cut down unnecessary expenses to save at least 20% of your income!")
-                elif inc > 0 and sr < 35.0:
-                    st.warning(f"⚠️ **Savings Alert:** Your savings rate is **{sr:.1f}%**. Reducing repeat discretionary orders can boost your savings above **35%**.")
-                
-                st.subheader("2️⃣ Spend by Category")
-                debits = df[df["type"] == "DR"].copy()
-                if not debits.empty:
-                    exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False)
-                    col_t, col_c = st.columns([1, 1.3])
-                    with col_t:
-                        st.dataframe(exp_cat.reset_index().rename(columns={"category": "Category", "amount": "Total (₹)"}), use_container_width=True)
-                    with col_c:
-                        st.bar_chart(exp_cat)
-                        
-                    if inc > 0 and (exp_cat.iloc[0] / inc) > 0.25:
-                        st.warning(f"⚠️ **High-Spend Alert:** Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**), which is **{exp_cat.iloc[0]/inc*100:.1f}%** of your monthly income!")
-                        
-                    debits["merchant_key"] = debits["desc"].apply(lambda x: "-".join(x.split("-")[:2]) if "-" in x else x[:15])
-                    rec = debits.groupby("merchant_key").agg(count=("amount", "count"), total_spent=("amount", "sum"))
-                    rec = rec[rec["count"] > 1]
-                    st.subheader("3️⃣ Detected Recurring Payments")
-                    st.dataframe(rec.reset_index().rename(columns={"merchant_key": "Merchant / Bill", "count": "Frequency", "total_spent": "Total (₹)"}), use_container_width=True)
-                    
-                    st.subheader("4️⃣ Personal Finance Assistant Advice (Flan-T5 Logic)")
-                    st.success(
-                        f"**Savings Summary:** Your net savings rate is **{sr:.1f}%** (₹{inc - spd:,.2f} saved out of ₹{inc:,.2f} income). "
-                        f"Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**). "
-                        f"Reducing repeat discretionary orders and automating your **investment or savings** SIP can boost your monthly savings rate above 35%."
-                    )
+    if not extracted_lines:
+        st.warning("⚠️ Could not detect transaction rows clearly. Please upload a clear passbook scan.")
+    else:
+        rows = []
+        for dt, desc, t_type, amt, bal in extracted_lines:
+            rows.append({
+                "date": dt,
+                "desc": desc,
+                "type": t_type,
+                "amount": amt,
+                "balance": bal,
+                "category": classify_category(desc, t_type)
