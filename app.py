@@ -196,11 +196,11 @@ if uploaded_img is not None:
                         st.warning(f"⚠️ **High-Spend Alert:** Your top expense is **{exp_cat.index[0]}** (**₹{exp_cat.iloc[0]:,.2f}**), which is **{exp_cat.iloc[0]/inc*100:.1f}%** of your monthly income!")
                         
                     debits["merchant_key"] = debits["desc"].apply(lambda x: "-".join(x.split("-")[:2]) if "-" in x else x[:15])
-                    rec_all = debits.groupby("merchant_key").agg(count=("amount", "count"), total_spent=("amount", "sum"))
-                    is_recurring_bill = rec_all.index.str.lower().str.contains("rent|sip|bill|subscription|prime|netflix|spotify|emi|membership|broadband|electricity")
+                    rec_all = debits.groupby("merchant_key", as_index=False).agg(count=("amount", "count"), total_spent=("amount", "sum"))
+                    is_recurring_bill = rec_all["merchant_key"].str.lower().str.contains("rent|sip|bill|subscription|prime|netflix|spotify|emi|membership|broadband|electricity")
                     rec = rec_all[(rec_all["count"] > 1) | is_recurring_bill]
                     st.subheader("3️⃣ Detected Recurring Payments")
-                    st.dataframe(rec.reset_index().rename(columns={"merchant_key": "Merchant / Bill", "count": "Frequency", "total_spent": "Total (₹)"}), use_container_width=True)
+                    st.dataframe(rec.rename(columns={"merchant_key": "Merchant / Bill", "count": "Frequency", "total_spent": "Total (₹)"}), use_container_width=True)
                     
                     st.subheader("4️⃣ Personal Finance Assistant Advice (Flan-T5 Logic)")
                     st.success(
