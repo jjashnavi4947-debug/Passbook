@@ -47,44 +47,41 @@ def group_ocr_by_rows(ocr_results, y_tolerance=28):
     return rows
 
 def clean_and_parse_row(line):
-    # Match date at the start of the line (handles /, ., -, or OCR misreading / as 1)
     dt_m = re.search(r'(\d{2})[/.\-1](\d{2})[/.\-1](\d{4})', line)
     if not dt_m:
         return None
     dt = f"{dt_m.group(1)}/{dt_m.group(2)}/{dt_m.group(3)}"
     rest = line[dt_m.end():].strip()
     
-    # Fix OCR spaces around commas and decimal points (e.g., "12 ,340 . 00" -> "12340.00")
     rest_clean = re.sub(r'(\d)\s*,\s*(\d)', r'\1\2', rest)
     rest_clean = re.sub(r'(\d)\s*[.,]+\s*(\d{2})\b', r'\1.\2', rest_clean)
     
-    # Find all valid currency amounts (with .00 or >= 2 digits)
-    num_matches = list(re.finditer(r'(?<!\d)(\d+\.\d{2}|\d{2,7})(?!\d)', rest_clean))
+    # Only match numbers that have decimal .XX (like 450.00, 12340.00) so order IDs like 8827 are ignored
+    decimal_matches = list(re.finditer(r'(?<!\d)(\d+\.\d{2})(?!\d)', rest_clean))
     
-    valid_nums = []
-    first_num_start = None
-    for m in num_matches:
-        val = float(m.group(1))
-        # Ignore small 2-3 digit order IDs embedded in UPI text before the amount column
-        if "." in m.group(1) or val >= 50.0:
-            if first_num_start is None:
-                first_num_start = m.start()
-            valid_nums.append(val)
-            
-    if not valid_nums:
-        return None
+    if len(decimal_matches) >= 2:
+        amt = float(decimal_matches[-2].group(1))
+        bal = float(decimal_matches[-1].group(1))
+        desc_end = decimal_matches[-2].start()
+    elif len(decimal_matches) == 1:
+        amt = float(decimal_matches[0].group(1))
+        bal = 0.0
+        desc_end = decimal_matches[0].start()
+    else:
+        num_matches = list(re.finditer(r'(?<!\d)(\d{2,7})(?!\d)', rest_clean))
+        if not num_matches:
+            return None
+        amt = float(num_matches[-2].group(1)) if len(num_matches) >= 2 else float(num_matches[0].group(1))
+        bal = float(num_matches[-1].group(1)) if len(num_matches) >= 2 else 0.0
+        desc_end = num_matches[-2].start() if len(num_matches) >= 2 else num_matches[0].start()
         
-    amt = valid_nums[0]
-    bal = valid_nums[-1] if len(valid_nums) > 1 else 0.0
-    
-    # Whole-word check for Credit vs Debit
     upper_words = re.findall(r'\b[A-Z]+\b', rest_clean.upper())
     if any(w in ["CR", "CREDIT", "SALARY", "DEPOSIT", "INVOICE", "REFUND"] for w in upper_words):
         t_type = "CR"
     else:
         t_type = "DR"
         
-    desc = rest_clean[:first_num_start] if first_num_start and first_num_start > 0 else rest_clean
+    desc = rest_clean[:desc_end] if desc_end > 0 else rest_clean
     desc = re.sub(r'\b(CR|DR)\b', '', desc, flags=re.I).strip(" -|:,.")
     if len(desc) < 3:
         desc = "BANK-TRANSACTION"
@@ -172,7 +169,6 @@ if uploaded_img is not None:
                 c2.metric("Spend", f"₹{spd:,.2f}")
                 c3.metric("Savings Rate", f"{sr:.1f}%")
                 
-                # Savings & Spending Alerts
                 if inc > 0 and sr < 20.0:
                     st.error(f"🚨 **Critical Savings Alert:** Your savings rate is only **{sr:.1f}%**. Cut down unnecessary expenses to save at least 20% of your income!")
                 elif inc > 0 and sr < 35.0:
