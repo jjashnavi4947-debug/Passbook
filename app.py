@@ -149,9 +149,12 @@ def classify_category(desc, t_type):
         return "shopping"
 
 def speak(txt, code):
-    fp = io.BytesIO()
-    gTTS(text=txt, lang=code).write_to_fp(fp)
-    st.audio(fp.getvalue(), format="audio/mp3")
+    try:
+        fp = io.BytesIO()
+        gTTS(text=txt, lang=code).write_to_fp(fp)
+        st.audio(fp.getvalue(), format="audio/mp3")
+    except Exception:
+        pass
 
 def get_reply(q_raw, inc, spd, sav, sr, top_c, top_a, rec_cnt, code):
     q = q_raw.lower()
@@ -222,4 +225,3 @@ if uploaded_img is not None:
             dr_count = len(df[df["type"] == "DR"])
             
             st.subheader(f"1️⃣ Extracted Transactions Table ({cr_count} CR + {dr_count} DR)")
-            st.dataframe(df, use_container_width=True)
