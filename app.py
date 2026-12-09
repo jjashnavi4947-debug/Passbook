@@ -3,6 +3,7 @@ import pandas as pd
 import numpy as np
 from rapidocr_onnxruntime import RapidOCR
 from gtts import gTTS
+import speech_recognition as sr
 import io
 import re
 import gc
@@ -99,6 +100,34 @@ def classify_category(desc, t_type):
     if any(k in d for k in ["mutual", "sip", "saving", "rd", "fd", "zerodha", "emi", "nippon"]): return "investment or savings"
     return "shopping"
 
+def make_tts_audio(text, lang_code):
+    fp = io.BytesIO()
+    gTTS(text=text, lang=lang_code).write_to_fp(fp)
+    return fp.getvalue()
+
+def answer_voice_query(query, inc, spd, sav, sav_rate, exp_cat, lang):
+    q = query.lower()
+    top_c = exp_cat.index[0] if not exp_cat.empty else "none"
+    top_a = int(exp_cat.iloc[0]) if not exp_cat.empty else 0
+    
+    # Check specific category or metric in question
+    if any(w in q for w in ["income", "salary", "ఆదాయం", "జీతం", "आय", "सैलरी"]):
+        if "తెలుగు" in lang: return f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు."
+        if "हिन्दी" in lang: return f"आपकी कुल आय {int(inc)} रुपये है।"
+        return f"Your total income is {int(inc)} rupees."
+    elif any(w in q for w in ["spend", "expense", "spent", "ఖర్చు", "खर्च"]):
+        if "తెలుగు" in lang: return f"మీ మొత్తం ఖర్చు {int(spd)} రూపాయలు. ఇందులో అతిపెద్ద ఖర్చు {top_c} పై {top_a} రూపాయలు."
+        if "हिन्दी" in lang: return f"आपका कुल खर्च {int(spd)} रुपये है, जिसमें सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
+        return f"Your total spending is {int(spd)} rupees, and your highest expense is {top_c} at {top_a} rupees."
+    elif any(w in q for w in ["save", "saving", "balance", "పొదుపు", "మిగిలిన", "बचत"]):
+        if "తెలుగు" in lang: return f"మీరు ఖర్చులు పోగా {int(sav)} రూపాయలు, అంటే {sav_rate:.1f} శాతం పొదుపు చేశారు."
+        if "हिन्दी" in lang: return f"आपने खर्च के बाद {int(sav)} रुपये यानी {sav_rate:.1f} प्रतिशत की बचत की है।"
+        return f"You saved {int(sav)} rupees, which is {sav_rate:.1f} percent of your income."
+    else:
+        if "తెలుగు" in lang: return f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు, ఖర్చు {int(spd)} రూపాయలు, మరియు పొదుపు {int(sav)} రూపాయలు. అతిపెద్ద ఖర్చు {top_c} పై {top_a} రూపాయలు."
+        if "हिन्दी" in lang: return f"आपकी कुल आय {int(inc)} रुपये, खर्च {int(spd)} रुपये, और बचत {int(sav)} रुपये है। सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
+        return f"Your total income is {int(inc)} rupees, total spend is {int(spd)} rupees, and net savings is {int(sav)} rupees. Your top expense is {top_c} at {top_a} rupees."
+
 uploaded_img = st.file_uploader("Upload Scanned Passbook Transaction Page (JPG/PNG)", type=["jpg", "jpeg", "png"])
 
 if uploaded_img is not None:
@@ -120,50 +149,23 @@ if uploaded_img is not None:
                 df = pd.DataFrame([{"date": dt, "desc": desc, "type": t, "amount": amt, "balance": bal, "category": classify_category(desc, t)} for dt, desc, t, amt, bal in extracted_lines])
                 inc = df[df["type"] == "CR"]["amount"].sum()
                 spd = df[df["type"] == "DR"]["amount"].sum()
-                sr = ((inc - spd) / inc * 100) if inc > 0 else 0.0
+                sav = inc - spd
+                sr = (sav / inc * 100) if inc > 0 else 0.0
                 debits = df[df["type"] == "DR"].copy()
                 exp_cat = debits.groupby("category")["amount"].sum().sort_values(ascending=False) if not debits.empty else pd.Series(dtype=float)
                 top_c = exp_cat.index[0] if not exp_cat.empty else "none"
                 top_a = int(exp_cat.iloc[0]) if not exp_cat.empty else 0
 
-                # Native Streamlit Audio Player + Mic Input (Zero HTML/JS Syntax Errors!)
-                st.subheader("🎙️ Voice Summary & Mic Assistant")
                 if "తెలుగు" in selected_lang:
-                    tts_lang, msg = "te", f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు, ఖర్చు {int(spd)} రూపాయలు. పొదుపు {int(inc-spd)} రూపాయలు. అతిపెద్ద ఖర్చు {top_c} పై {top_a} రూపాయలు."
+                    tts_lang, rec_lang = "te", "te-IN"
+                    summary_msg = f"మీ మొత్తం ఆదాయం {int(inc)} రూపాయలు, ఖర్చు {int(spd)} రూపాయలు. పొదుపు {int(sav)} రూపాయలు. అతిపెద్ద ఖర్చు {top_c} పై {top_a} రూపాయలు."
                 elif "हिन्दी" in selected_lang:
-                    tts_lang, msg = "hi", f"आपकी कुल आय {int(inc)} रुपये और खर्च {int(spd)} रुपये है। कुल बचत {int(inc-spd)} रुपये है। सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
+                    tts_lang, rec_lang = "hi", "hi-IN"
+                    summary_msg = f"आपकी कुल आय {int(inc)} रुपये और खर्च {int(spd)} रुपये है। कुल बचत {int(sav)} रुपये है। सबसे बड़ा खर्च {top_c} पर {top_a} रुपये है।"
                 else:
-                    tts_lang, msg = "en", f"Your total income is {int(inc)} rupees and spend is {int(spd)} rupees. You saved {int(inc-spd)} rupees. Top expense is {top_c} at {top_a} rupees."
+                    tts_lang, rec_lang = "en", "en-IN"
+                    summary_msg = f"Your total income is {int(inc)} rupees and spend is {int(spd)} rupees. You saved {int(sav)} rupees. Top expense is {top_c} at {top_a} rupees."
 
-                audio_fp = io.BytesIO()
-                gTTS(text=msg, lang=tts_lang).write_to_fp(audio_fp)
-                st.audio(audio_fp.getvalue(), format="audio/mp3")
-                st.audio_input("🎙️ Ask a voice question about your expenses:")
-
-                st.subheader(f"1️⃣ Extracted Transactions Table ({len(df[df['type']=='CR'])} CR + {len(df[df['type']=='DR'])} DR)")
-                st.dataframe(df, use_container_width=True)
-                
-                c1, c2, c3 = st.columns(3)
-                c1.metric("Income", f"₹{inc:,.2f}")
-                c2.metric("Spend", f"₹{spd:,.2f}")
-                c3.metric("Savings Rate", f"{sr:.1f}%")
-                
-                if inc > 0 and sr < 20.0:
-                    st.error(f"🚨 **Critical Savings Alert:** Your savings rate is only **{sr:.1f}%**.")
-                elif inc > 0 and sr < 35.0:
-                    st.warning(f"⚠️ **Savings Alert:** Your savings rate is **{sr:.1f}%**.")
-                
-                st.subheader("2️⃣ Spend by Category")
-                if not debits.empty:
-                    col_t, col_c = st.columns([1, 1.3])
-                    with col_t:
-                        st.dataframe(exp_cat.reset_index().rename(columns={"category": "Category", "amount": "Total (₹)"}), use_container_width=True)
-                    with col_c:
-                        st.bar_chart(exp_cat)
-                    if inc > 0 and (exp_cat.iloc[0] / inc) > 0.25:
-                        st.warning(f"⚠️ **High-Spend Alert:** Top expense is **{top_c}** (**₹{top_a:,.2f}**), which is **{exp_cat.iloc[0]/inc*100:.1f}%** of income!")
-                    debits["merchant_key"] = debits["desc"].apply(lambda x: "-".join(x.split("-")[:2]) if "-" in x else x[:15])
-                    rec = debits.groupby("merchant_key").agg(count=("amount", "count"), total_spent=("amount", "sum"))
-                    st.subheader("3️⃣ Detected Recurring Payments")
-                    st.dataframe(rec[rec["count"] > 1].reset_index().rename(columns={"merchant_key": "Merchant / Bill", "count": "Frequency", "total_spent": "Total (₹)"}), use_container_width=True)
-                    st.subheader("4️⃣ Personal Finance Assistant Advice (Flan-T5 Logic)")
+                st.subheader("🎙️ Voice Summary & Interactive Voice Q&A")
+                st.caption("🔊 Listen to Monthly Summary:")
+                st.audio(make_tts_audio(summary_msg, tts_lang), format="audio/mp3")
